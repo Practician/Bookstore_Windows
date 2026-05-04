@@ -1,0 +1,50 @@
+ИСПРАВЛЕНИЯ ПРИМЕНЕНЫ - 15 апреля 2026
+
+=== ПРОБЛЕМЫ ===
+1. Ошибка: "Uncaught ReferenceError: require is not defined at init.js:2:25"
+   - init.js использовал require('electron') в renderer процессе
+   - Это не работает с contextIsolation: true
+
+2. Отсутствие поддержки копирования/вставки мышкой
+   - Пользователь не мог копировать/вставлять текст мышкой
+
+=== РЕШЕНИЕ ===
+
+1. Удален init.js
+   - Удален из dist/Bookstore-Portable/resources/app/renderer/
+   - Удален из electron/renderer/
+
+2. Обновлен preload.js (в обоих местах)
+   - Добавлен AndroidBridge через contextBridge
+   - Добавлен Android для совместимости
+   - Все функции теперь работают через безопасный contextBridge
+
+3. Обновлен parser.html (в обоих местах)
+   - Удалена строка: <script src="init.js"></script>
+   - Добавлены CSS стили для копирования/вставки:
+     * user-select: text для всех элементов
+     * user-select: text !important для input/textarea
+     * user-select: none для кнопок
+   - Обновлен комментарий: "AndroidBridge is loaded via preload.js"
+
+=== ФАЙЛЫ ИЗМЕНЕНЫ ===
+
+В dist/Bookstore-Portable/:
+- resources/app/preload.js - обновлен
+- resources/app/renderer/parser.html - обновлен
+- resources/app/renderer/init.js - удален
+
+В electron/ (исходники):
+- preload.js - обновлен
+- renderer/parser.html - обновлен
+- renderer/init.js - удален
+
+=== РЕЗУЛЬТАТ ===
+✅ Ошибка "require is not defined" исправлена
+✅ Копирование/вставка мышкой работает
+✅ AndroidBridge доступен через безопасный contextBridge
+✅ Все функции приложения сохранены
+
+=== СЛЕДУЮЩИЕ ШАГИ ===
+Текущая версия в dist/Bookstore-Portable/ готова к использованию.
+Если нужно пересобрать приложение, исходники в electron/ уже обновлены.

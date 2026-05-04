@@ -1,0 +1,48 @@
+{
+  "name": "bookstore",
+  "version": "1.0.5",
+  "description": "Bookstore Desktop Application",
+  "main": "dist/Bookstore-Portable/resources/app/main.js",
+  "scripts": {
+    "obfuscate": "node build-obfuscate.js",
+    "pack-asar": "node build-asar.js",
+    "build": "npm run obfuscate && npm run pack-asar && electron-builder"
+  },
+  "build": {
+    "appId": "com.bookstore.app",
+    "productName": "Bookstore",
+    "electronVersion": "28.0.0",
+    "asar": true,
+    "directories": {
+      "output": "release",
+      "app": "dist/Bookstore-Portable/resources/app"
+    },
+    "files": [
+      "**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "dist/Bookstore-Portable/resources/bookstore-backend-1.0.1.jar",
+        "to": "bookstore-backend-1.0.1.jar"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  },
+  "devDependencies": {
+    "@electron/asar": "^4.2.0",
+    "electron": "^28.3.3",
+    "electron-builder": "^24.13.3",
+    "html-minifier": "^4.0.0",
+    "javascript-obfuscator": "^4.2.2"
+  }
+}

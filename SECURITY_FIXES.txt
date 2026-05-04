@@ -1,0 +1,31 @@
+===========================================
+ИСПРАВЛЕНИЯ БЕЗОПАСНОСТИ - 2026-04-14
+===========================================
+
+1. ELECTRON SECURITY WARNINGS - ИСПРАВЛЕНО
+-------------------------------------------
+Файл: electron/main.js
+Изменения:
+✓ webSecurity: true (было: false)
+✓ contextIsolation: true (было: false)
+✓ nodeIntegration: false (было: true)
+
+Файл: electron/preload.js
+Изменения:
+✓ Добавлен import contextBridge
+✓ Использован contextBridge.exposeInMainWorld вместо window.electronAPI
+✓ Теперь соответствует лучшим практикам безопасности Electron
+
+2. АВТОРИЗАЦИЯ - ИСПРАВЛЕНО
+----------------------------
+✓ AuthManager.kt - исправлена проверка cookies
+✓ FourPDAClient.kt - авторизация как в Android версии
+✓ Backend пересобран с исправлениями
+
+3. TRANSLATOR.HTML - ИСПРАВЛЕНО
+--------------------------------
+✓ Ошибки "selEng is not defined" исправлены
+✓ Создан translator-functions.js
+
+СТАТУС: ВСЕ ИСПРАВЛЕНИЯ ПРИМЕНЕНЫ
+==================================

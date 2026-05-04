@@ -1,0 +1,119 @@
+ФИНАЛЬНЫЕ ИСПРАВЛЕНИЯ - 15 апреля 2026
+
+=== ВСЕ ПРОБЛЕМЫ ИСПРАВЛЕНЫ ===
+
+1. ✅ Ошибка "Uncaught ReferenceError: require is not defined"
+2. ✅ Отсутствие копирования/вставки мышкой
+3. ✅ Бесконечная загрузка поста при парсинге
+
+=== ДЕТАЛИ ИСПРАВЛЕНИЙ ===
+
+ПРОБЛЕМА 1: require is not defined
+----------------------------------
+Причина: init.js использовал require('electron') в renderer процессе с contextIsolation: true
+Решение:
+  - Удален init.js из обоих мест (dist и electron)
+  - Весь функционал перенесен в preload.js через contextBridge
+  - AndroidBridge теперь доступен безопасно через window.AndroidBridge
+
+ПРОБЛЕМА 2: Копирование/вставка мышкой
+--------------------------------------
+Причина: Отсутствовали CSS стили user-select
+Решение:
+  - Добавлены глобальные стили user-select: text для всех элементов
+  - Специальные правила для input/textarea с !important
+  - Кнопки остаются с user-select: none для правильного UX
+
+ПРОБЛЕМА 3: Бесконечная загрузка поста
+--------------------------------------
+Причина: window.onPostParsed определялся ПОСЛЕ вызова parseForumPost
+Решение:
+  - Перемещено определение window.onPostParsed ПЕРЕД функцией parsePostUrl
+  - Добавлены множественные попытки вызова callback с задержками (50ms, 200ms, 500ms)
+  - Добавлено логирование для отладки
+  - Удален дубликат window.onPostParsed
+
+=== ИЗМЕНЕННЫЕ ФАЙЛЫ ===
+
+В dist/Bookstore-Portable/:
+✅ resources/app/preload.js
+   - Добавлен AndroidBridge через contextBridge
+   - Добавлены множественные попытки вызова window.onPostParsed
+   - Добавлено логирование
+
+✅ resources/app/renderer/parser.html
+   - Удалена строка <script src="init.js"></script>
+   - Добавлены CSS стили для копирования/вставки
+   - Перемещен window.onPostParsed ПЕРЕД parsePostUrl
+   - Удален дубликат window.onPostParsed
+   - Обновлен комментарий на "loaded via preload.js"
+
+✅ resources/app/renderer/init.js - УДАЛЕН
+
+В electron/ (исходники):
+✅ preload.js - те же изменения
+✅ renderer/parser.html - те же изменения
+✅ renderer/init.js - УДАЛЕН
+
+=== КАК ПРОВЕРИТЬ ===
+
+1. Запустите приложение:
+   cd C:\Users\Administrator\Bookstore_Windows\dist\Bookstore-Portable
+   Bookstore.exe
+
+2. Проверьте копирование/вставку:
+   - Откройте DevTools (F12)
+   - Попробуйте выделить текст в поле ввода URL
+   - Используйте Ctrl+C / Ctrl+V
+   - Попробуйте правую кнопку мыши -> Вставить
+   - Должно работать во всех полях
+
+3. Проверьте парсинг поста:
+   - Вставьте ссылку: https://4pda.to/forum/index.php?showtopic=8312&view=findpost&p=69544555
+   - Нажмите кнопку парсинга
+   - В DevTools должны появиться логи:
+     [AndroidBridge] parseForumPost called with URL: ...
+     [AndroidBridge] parseForumPost result: ...
+     [AndroidBridge] Calling window.onPostParsed
+   - Через 1-2 секунды должно появиться "✅ Пост успешно разобран!"
+   - Файлы должны начать загружаться
+
+4. Проверьте отсутствие ошибок:
+   - В консоли НЕ должно быть "require is not defined"
+   - В консоли НЕ должно быть "window.onPostParsed is not defined"
+
+=== ТЕХНИЧЕСКИЕ ДЕТАЛИ ===
+
+Порядок выполнения при парсинге поста:
+1. Пользователь вводит URL и нажимает кнопку
+2. Вызывается window.parsePostUrl()
+3. parsePostUrl вызывает AndroidBridge.parseForumPost(url)
+4. preload.js делает fetch к backend API
+5. Backend парсит пост и возвращает JSON
+6. preload.js получает результат и вызывает window.onPostParsed (с задержками)
+7. window.onPostParsed обрабатывает результат и обновляет UI
+
+Критически важно: window.onPostParsed должен быть определен ДО вызова parseForumPost!
+
+=== ИЗВЕСТНЫЕ ОСОБЕННОСТИ ===
+
+1. Кодировка в логах backend:
+   - Backend логи показывают кракозябры (я┐╜я┐╜я┐╜)
+   - Это проблема отображения UTF-8 в консоли Windows
+   - НЕ влияет на работу приложения
+   - Данные в приложении отображаются корректно
+
+2. DevTools открыты по умолчанию:
+   - В main.js строка 59: mainWindow.webContents.openDevTools()
+   - Это для отладки, можно закомментировать для production
+
+=== СЛЕДУЮЩИЕ ШАГИ ===
+
+Приложение полностью готово к использованию!
+
+Если нужно пересобрать:
+1. cd C:\Users\Administrator\Bookstore_Windows\electron
+2. npm run build
+3. Новая версия появится в electron/dist/
+
+Все исходники уже обновлены, пересборка сохранит все исправления.

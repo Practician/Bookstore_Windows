@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+backend/.gradle/
+backend/build/
+.gradle/
+
+# Build outputs
+dist/
+release/
+release-protected/
+build-temp-exe/
+out/
+
+# JRE
+jre/
+
+# Logs
+*.log
+bookstore_backend.log
+
+# IDEs
+.idea/
+.vscode/
+*.iml
+
+# OS files
+Thumbs.db
+.DS_Store
+
+# Temporary files
+*.tmp
+*.temp

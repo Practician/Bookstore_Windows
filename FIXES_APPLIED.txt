@@ -1,0 +1,51 @@
+===========================================
+ИСПРАВЛЕНИЯ ПРИМЕНЕНЫ - 2026-04-14
+===========================================
+
+1. ИСПРАВЛЕНА АВТОРИЗАЦИЯ
+--------------------------
+Файл: backend/src/main/kotlin/com/bookparser/web/FourPDAClient.kt
+Изменения:
+- Изменен URL авторизации с "act=Login" на "act=auth" (как в Android)
+- Изменены имена полей формы: "login" и "password" вместо "UserName" и "PassWord"
+- Добавлен параметр "remember=1" для сохранения сессии
+- Добавлен заголовок Referer
+- Добавлено подробное логирование процесса авторизации
+- Добавлена проверка cookies после авторизации
+
+Файл: backend/src/main/kotlin/com/bookparser/web/AuthManager.kt
+Изменения:
+- Исправлена проверка срока действия cookies (было: it.expiresAt.isBefore(), стало: it.expiresAt > currentTime)
+- Удален неправильный метод расширения Long.isBefore()
+- Добавлена фильтрация просроченных cookies в методах getCookies() и loadForRequest()
+
+2. ИСПРАВЛЕНЫ ОШИБКИ В TRANSLATOR.HTML
+---------------------------------------
+Файл: electron/renderer/translator.html
+Изменения:
+- Создан отдельный файл translator-functions.js с функциями selEng() и константами
+- Добавлен <script src="translator-functions.js"></script> в <head>
+- Удалено дублирование объявлений S и selEng из основного скрипта
+
+Файл: electron/renderer/translator-functions.js (НОВЫЙ)
+Содержит:
+- Объект состояния S
+- Функцию selEng() для выбора движка перевода
+- Константу LANG_NAMES
+
+3. ФАЙЛЫ ДЛЯ ЗАПУСКА
+---------------------
+Bookstore.bat - запуск приложения через Electron
+backend/build/libs/bookstore-backend-1.0.0.jar - пересобранный backend (22MB)
+
+ЗАПУСК ПРИЛОЖЕНИЯ:
+------------------
+Двойной клик на Bookstore.bat
+
+ПРОВЕРКА АВТОРИЗАЦИИ:
+----------------------
+1. Запустите приложение
+2. Нажмите кнопку "Войти"
+3. Введите логин и пароль от 4PDA
+4. Проверьте логи в консоли backend (должны появиться сообщения о cookies)
+

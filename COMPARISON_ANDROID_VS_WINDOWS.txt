@@ -1,0 +1,136 @@
+СРАВНЕНИЕ ANDROID И WINDOWS ВЕРСИЙ - 15 апреля 2026
+================================================================
+
+=== АРХИТЕКТУРНЫЕ РАЗЛИЧИЯ ===
+
+1. BRIDGE МЕХАНИЗМ:
+   Android: @JavascriptInterface - синхронный вызов из JS в Java
+   Windows: contextBridge + IPC - асинхронный вызов через Electron
+
+2. CALLBACK ВЫПОЛНЕНИЕ:
+   Android: Java сам вызывает JS callback через evaluateJavascript()
+   Windows: JS Promise возвращается немедленно, callback должен быть готов
+
+3. ПОРЯДОК ИНИЦИАЛИЗАЦИИ:
+   Android: Может работать с callback определенным ПОСЛЕ вызова
+   Windows: Требует callback определенный ДО вызова (исправлено в parser.html)
+
+=== ОТСУТСТВУЮЩИЕ МЕТОДЫ В WINDOWS ===
+
+Критичные (используются в HTML):
+❌ loginToForum(username, password) - ОТСУТСТВУЕТ
+❌ openForumUrl(url) - ОТСУТСТВУЕТ
+❌ returnToForum() - ОТСУТСТВУЕТ
+❌ searchOnForum(query) - ОТСУТСТВУЕТ
+❌ showToast(message) - ОТСУТСТВУЕТ (есть только console.log)
+❌ returnToParser() - ОТСУТСТВУЕТ
+❌ goBack() - ОТСУТСТВУЕТ
+
+Для переводчика:
+❌ doGeminiAuth() - ОТСУТСТВУЕТ
+❌ saveSetting(key, value) - ОТСУТСТВУЕТ
+❌ getSetting(key, defaultVal) - ОТСУТСТВУЕТ
+❌ nativeRequest(url, method, body, headers, callbackId) - ОТСУТСТВУЕТ
+❌ onAutoExtractedKey(key) - ОТСУТСТВУЕТ
+
+=== ЛИШНИЕ МЕТОДЫ В WINDOWS ===
+
+✅ selectFiles() - есть в Windows, нет в Android (но нужен для Electron)
+✅ openParser() - есть в Windows, нет в Android (но нужен для Electron)
+
+=== ОБЩИЕ МЕТОДЫ (РЕАЛИЗОВАНЫ В ОБЕИХ ВЕРСИЯХ) ===
+
+✅ copyToClipboard(text)
+✅ getAuthState()
+✅ logoutFromForum()
+✅ openTranslator()
+✅ parseForumPost(url)
+✅ saveFile(data, fileName, mimeType)
+✅ sendBBCodeToForum(bbCode)
+✅ sendBBCodeToForumWithTitle(bbCode, title)
+✅ sendBookDataToForum(jsonData)
+✅ stageBookFile(fileName, base64Data, mimeType)
+
+=== ИСПОЛЬЗОВАНИЕ В HTML ===
+
+Проверка вызовов в parser.html:
+
+Android версия (C:\Bookstore\app\src\main\html_sources\parser.html):
+- Строка 1080: AndroidBridge.openForumUrl('https://4pda.to/forum/index.php?act=auth')
+- Строка 1110: AndroidBridge.logoutFromForum()
+- Строка 1758: AndroidBridge.parseForumPost(url)
+- Строка 2166: AndroidBridge.searchOnForum(query)
+- Строка 2138: AndroidBridge.returnToForum()
+- Строка 2443: AndroidBridge.openForumUrl(url)
+- Строка 2484: AndroidBridge.openTranslator(f.fileBase64, f.fileName)
+
+Windows версия (C:\Users\Administrator\Bookstore_Windows\dist\Bookstore-Portable\resources\app\renderer\parser.html):
+- Строка 1208: AndroidBridge.logoutFromForum() ✅
+- Строка 2015: AndroidBridge.parseForumPost(url) ✅
+- Строка 2351: AndroidBridge.searchOnForum(query) ❌ НЕ РЕАЛИЗОВАНО
+- Строка 2323: AndroidBridge.returnToForum() ❌ НЕ РЕАЛИЗОВАНО
+- Строка 2626: AndroidBridge.openForumUrl(url) ❌ НЕ РЕАЛИЗОВАНО
+- Строка 2638: AndroidBridge.openTranslator(f.fileBase64, f.fileName) ⚠️ ЧАСТИЧНО (нет параметров)
+
+=== КРИТИЧНЫЕ ПРОБЛЕМЫ ===
+
+1. АВТОРИЗАЦИЯ НА ФОРУМЕ:
+   ❌ loginToForum() отсутствует - пользователь не может войти на 4PDA
+   ❌ openForumUrl() отсутствует - нельзя открыть страницу авторизации
+
+2. НАВИГАЦИЯ:
+   ❌ returnToForum() отсутствует - нельзя вернуться к форуму
+   ❌ returnToParser() отсутствует - нельзя вернуться к парсеру
+   ❌ goBack() отсутствует - нет кнопки "Назад"
+
+3. ПОИСК:
+   ❌ searchOnForum() отсутствует - поиск книг на форуме не работает
+
+4. UI FEEDBACK:
+   ❌ showToast() отсутствует - нет уведомлений пользователю
+
+5. ПЕРЕВОДЧИК:
+   ❌ doGeminiAuth() отсутствует - нельзя авторизоваться в Gemini
+   ❌ saveSetting/getSetting отсутствуют - настройки не сохраняются
+   ❌ nativeRequest() отсутствует - нельзя делать HTTP запросы
+   ❌ openTranslator(fileBase64, fileName) - принимает параметры в Android, игнорирует в Windows
+
+=== РЕКОМЕНДАЦИИ ===
+
+ВЫСОКИЙ ПРИОРИТЕТ (без этого приложение не работает):
+1. Добавить loginToForum(username, password) в preload.js
+2. Добавить openForumUrl(url) в preload.js
+3. Добавить searchOnForum(query) в preload.js
+4. Добавить returnToForum() в preload.js
+5. Добавить showToast(message) в preload.js
+
+СРЕДНИЙ ПРИОРИТЕТ (улучшает UX):
+6. Добавить returnToParser() в preload.js
+7. Добавить goBack() в preload.js
+8. Исправить openTranslator() чтобы принимал параметры (fileBase64, fileName)
+
+НИЗКИЙ ПРИОРИТЕТ (функции переводчика):
+9. Добавить doGeminiAuth() в preload.js
+10. Добавить saveSetting(key, value) в preload.js
+11. Добавить getSetting(key, defaultVal) в preload.js
+12. Добавить nativeRequest() в preload.js
+13. Добавить onAutoExtractedKey(key) в preload.js
+
+=== BACKEND API ===
+
+Нужно проверить, реализованы ли эти endpoints в backend (localhost:8080):
+- POST /api/login-4pda (для loginToForum)
+- POST /api/search-4pda (для searchOnForum)
+- GET /api/settings/:key (для getSetting)
+- POST /api/settings (для saveSetting)
+
+=== ЗАКЛЮЧЕНИЕ ===
+
+Windows версия имеет только 10 из 22 методов Android версии (45%).
+Отсутствуют критичные функции авторизации, поиска и навигации.
+Приложение может парсить посты, но не может:
+- Войти на форум
+- Искать книги
+- Публиковать книги (требует авторизации)
+- Переключаться между экранами
+- Показывать уведомления пользователю

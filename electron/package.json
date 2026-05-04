@@ -1,0 +1,56 @@
+{
+  "name": "bookstore-windows",
+  "version": "1.0.5",
+  "description": "Bookstore - парсер и публикатор книг для 4PDA",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --dir",
+    "build:portable": "electron-builder --win nsis"
+  },
+  "keywords": [
+    "bookstore",
+    "parser",
+    "4pda",
+    "fb2",
+    "epub"
+  ],
+  "author": "Bookstore Team",
+  "license": "MIT",
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^28.0.0",
+    "electron-builder": "^24.0.0"
+  },
+  "build": {
+    "appId": "com.bookparser.windows",
+    "productName": "Bookstore",
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "dist/.icon-ico/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "Bookstore-Setup-${version}.exe",
+      "installerIcon": "dist/.icon-ico/icon.ico",
+      "uninstallerIcon": "dist/.icon-ico/icon.ico"
+    },
+    "extraResources": [
+      {
+        "from": "../backend/build/libs/bookstore-backend-1.0.1.jar",
+        "to": "bookstore-backend-1.0.1.jar"
+      }
+    ],
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*"
+    ]
+  }
+}
