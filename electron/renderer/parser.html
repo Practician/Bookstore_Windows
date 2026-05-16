@@ -11,8 +11,8 @@
     <script src="assets/jszip.min.js"></script>
     <script src="assets/pdf.min.js"></script>
     <script>
-        console.log('=== PARSER.HTML LOADED - VERSION 2026-05-04-16:16 ===');
-        window.PARSER_VERSION = '2026-05-04-16:16';
+        console.log('=== PARSER.HTML LOADED - VERSION 2026-05-16-06:53 ===');
+        window.PARSER_VERSION = '2026-05-16-06:53';
     </script>
     <style>
         :root {
@@ -1547,10 +1547,8 @@
 
         function addBook() {
             if (!currentBook || (!currentBook.title && !currentBook.author)) return;
-            // Only generate filename if not already set (e.g., from ZIP extraction)
-            if (!currentBook.filename) {
-                currentBook.filename = makeFilename(currentBook);
-            }
+            // Always generate filename according to the new format
+            currentBook.filename = makeFilename(currentBook);
             // Deduplicate: don't add if same author+title+series+seriesNum already exists
             const norm = s => (s || '').toLowerCase().replace(/[._\-—–\s]+/g, ' ').trim();
             const isDuplicate = books.some(b =>
@@ -2137,13 +2135,6 @@
 
                     if (g.items.length > 1) {
                         let itemTitle = b.title || 'Без названия';
-                        if (b.series) {
-                            const seriesTag = b.series.toLowerCase().trim();
-                            const titleLower = itemTitle.toLowerCase();
-                            if (!titleLower.includes(seriesTag)) {
-                                itemTitle = `${b.series}${b.seriesNum ? '-' + b.seriesNum : ''}. ${b.title}`;
-                            }
-                        }
                         const num = b.seriesNum || (idx + 1);
                         finalBB += `[B]${num}. ${itemTitle}[/B]\n`;
                     }
@@ -2178,6 +2169,12 @@
                 status('✅ Книга опубликована! Ссылка добавлена в BB-код.', 'ok');
             }
         };
+
+        if (window.api && window.api.onTopicCreated) {
+            window.api.onTopicCreated((url) => {
+                if (window.onBookPublished) window.onBookPublished(url);
+            });
+        }
 
         async function sendToForum() {
             console.log('[sendToForum] Function called!');
@@ -2317,8 +2314,8 @@
                     try {
                         const fb2Content = b.originalFB2 || generateFB2(b);
                         const zip = new JSZip();
-                        // Use original filename if available, otherwise generate one
-                        const baseName = b.filename ? b.filename.replace(/\.(fb2|zip)$/i, '') : makeFilename(b);
+                        // Always generate base name according to the new format
+                        const baseName = makeFilename(b);
                         zip.file(baseName + '.fb2', fb2Content);
                         const zipBase64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
                         const fileName = baseName + '.fb2.zip';
@@ -2339,6 +2336,7 @@
             const publishRequest = {
                 metadata: {
                     title: bookData.title,
+                    topicTitle: bookData.topicTitle,
                     authors: bookData.authors ? bookData.authors.split(',').map(a => a.trim()) : [bookData.author],
                     genres: bookData.genre ? bookData.genre.split(',').map(g => g.trim()) : [],
                     annotation: bookData.annotation || '',
@@ -2374,12 +2372,29 @@
                 console.log('[Publish] Using desktop _parsedFiles:', stagedFiles.length);
             }
 
+            const getMimeType = (fileName) => {
+                if (!fileName) return 'application/octet-stream';
+                const ext = fileName.split('.').pop().toLowerCase();
+                switch (ext) {
+                    case 'zip': return 'application/zip';
+                    case 'epub': return 'application/epub+zip';
+                    case 'fb2': return 'application/x-fictionbook+xml';
+                    case 'pdf': return 'application/pdf';
+                    case 'djvu': return 'image/vnd.djvu';
+                    case 'txt': return 'text/plain';
+                    case 'jpg':
+                    case 'jpeg': return 'image/jpeg';
+                    case 'png': return 'image/png';
+                    default: return 'application/octet-stream';
+                }
+            };
+
             if (stagedFiles.length > 0) {
                 console.log('[Publish] stagedFiles content:', stagedFiles);
                 publishRequest.bookFiles = stagedFiles.map(f => ({
                     name: f.fileName,
                     data: f.fileBase64 || f.base64Data,
-                    mime: f.mimeType || 'application/octet-stream'
+                    mime: f.mimeType && f.mimeType !== 'application/octet-stream' ? f.mimeType : getMimeType(f.fileName)
                 }));
                 console.log('[Publish] Added bookFiles:', publishRequest.bookFiles.length);
                 // Очищаем после использования
@@ -2462,10 +2477,40 @@
                     console.error('[searchOnForum] AndroidBridge search error:', e);
                     status('❌ Ошибка поиска: ' + e.message, 'err');
                 }
-            } else {
-                // Use backend API for Windows (fallback)
+            } else if (window.api && window.api.search4pda) {
+                // Electron IPC — используем структурированный поиск
                 try {
-                    const response = await fetch(`http://127.0.0.1:8080/api/search?query=${encodeURIComponent(query)}`);
+                    const params = currentBook ? {
+                        authors: (() => {
+                            const words = (currentBook.author || '').split(/,/).map(s => s.trim()).filter(Boolean);
+                            return words.map(w => {
+                                const p = w.split(/\s+/);
+                                return { lastName: p[0]||'', firstName: p[1]||'', middleName: p[2]||'' };
+                            });
+                        })(),
+                        title: currentBook.title || '',
+                        seriesName: currentBook.series || '',
+                        seriesIndex: currentBook.seriesNum ? parseInt(currentBook.seriesNum) : undefined
+                    } : { authors: [], title: query };
+                    const data = await window.api.search4pda(params);
+                    if (data && data.success && data.books) {
+                        window.onSearchFinished(data.books);
+                    } else {
+                        status('🔍 Темы не найдены', 'inf');
+                        renderSearchResults([]);
+                    }
+                } catch (e) {
+                    console.error('Search error (IPC):', e);
+                    status('❌ Ошибка поиска: ' + e.message, 'err');
+                }
+            } else {
+                // Fallback: прямой запрос к backend
+                try {
+                    const response = await fetch(`http://127.0.0.1:8080/api/search-4pda`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ query })
+                    });
                     const data = await response.json();
                     if (data.success && data.books) {
                         window.onSearchFinished(data.books);
@@ -2490,7 +2535,7 @@
             try {
                 const zip = new JSZip();
                 let fb2Content = (b.originalFB2 || generateFB2(b));
-                const baseName = transliterate(makeFilename(b));
+                const baseName = makeFilename(b);
                 zip.file(baseName + '.fb2', fb2Content);
                 const base64 = await zip.generateAsync({ type: "base64", compression: "DEFLATE" });
                 const finalName = baseName + '.fb2.zip';
@@ -2604,13 +2649,22 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
         function makeFilename(b) {
             const p = [];
             const clean = (s) => (s || '').replace(/[._\-—–\(\)\[\]\{\}\s]+/g, ' ').trim();
+            
+            // 1. Фамилия Автора (Author Surname)
             if (b.author) {
                 const parts = clean(b.author).split(/[\s,]+/);
                 if (parts.length > 0) p.push(parts[0]);
             }
+            
+            // 2. Название серии (Series Name)
             if (b.series) p.push(clean(b.series));
+            
+            // 3. Номер книги в серии (Book Number)
             if (b.seriesNum) p.push(clean(b.seriesNum));
+            
+            // 4. Название книги (Book Title)
             if (b.title) p.push(clean(b.title));
+            
             let base = p.join('_').substring(0, 150) || 'book';
             return transliterate(base);
         }
@@ -2621,7 +2675,9 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
                 'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'yo', 'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'kh', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'shch', 'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya'
             };
             return t.split('').map(c => map[c] !== undefined ? map[c] : c).join('')
-                .replace(/[^\w]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
+                .replace(/[^\w]/g, '_')   // Замена всех спецсимволов на подчеркивание
+                .replace(/_+/g, '_')      // Схлопывание идущих подряд подчеркиваний
+                .replace(/^_|_$/g, '');   // Удаление подчеркиваний в начале и конце
         }
 
         function copy(field) {
@@ -2657,17 +2713,60 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
             return norm(s).split(' ').filter(t => t.length >= 2);
         }
 
-        function buildAuthorTokens(authorStr) {
+        // Строит токены автора: фамилия, имя, инициалы, сокращения «Фамилия И.», «Фамилия И.О.»
+        // authors — массив объектов {firstName, lastName, middleName} ИЛИ строка «Фамилия Имя Отчество»
+        function buildAuthorTokens(authors) {
             const set = new Set();
-            const authors = (authorStr || '').split(/[\s,]+/).filter(Boolean);
-            authors.forEach(n => {
-                const nn = norm(n);
-                if (nn.length >= 2) set.add(nn);
-            });
+            // Нормализуем вход: строку превращаем в массив объектов
+            let list = [];
+            if (typeof authors === 'string') {
+                // «Фамилия Имя Отчество» — первый токен = фамилия, остальные = имя/отчество
+                const parts = (authors || '').split(/[,]+/).map(s => s.trim()).filter(Boolean);
+                parts.forEach(p => {
+                    const words = p.split(/\s+/).filter(Boolean);
+                    list.push({
+                        lastName:   words[0] || '',
+                        firstName:  words[1] || '',
+                        middleName: words[2] || ''
+                    });
+                });
+            } else if (Array.isArray(authors)) {
+                list = authors;
+            }
+
+            for (const a of list) {
+                const nfn = norm(a.firstName  || '');
+                const nln = norm(a.lastName   || '');
+                const nmn = norm(a.middleName || '');
+
+                if (nln) set.add(nln);
+                if (nfn) set.add(nfn);
+                if (nmn) set.add(nmn);
+
+                const ini = (nfn ? nfn[0] : '') + (nmn ? nmn[0] : '');
+                if (ini) set.add(ini);
+                if (ini) set.add(`${ini[0]}.`);
+                if (ini.length === 2) set.add(`${ini[0]}.${ini[1]}.`);
+                if (nln && nfn) set.add(`${nln} ${nfn[0]}.`);
+                if (nln && ini.length === 2) set.add(`${nln} ${ini[0]}.${ini[1]}.`);
+                if (nln && nfn) set.add(`${nln}-${nfn[0]}.`);
+            }
             return Array.from(set);
         }
 
-        function scoreTopic(topicTitle, authorTokens, titleTokens, seriesTokens) {
+        // Предварительная фильтрация: тема должна содержать токен автора И токен названия/серии
+        function passesFilter(topicTitle, authorTokens, nameTokens) {
+            const t = ` ${norm(topicTitle)} `;
+            const hasAuthor = authorTokens.some(tok =>
+                t.includes(` ${tok} `) || t.includes(` ${tok}-`) || t.includes(`-${tok} `) || t.includes(tok)
+            );
+            const hasName = nameTokens.some(tok =>
+                t.includes(` ${tok} `) || t.includes(` ${tok}-`) || t.includes(`-${tok} `) || t.includes(tok)
+            );
+            return hasAuthor && hasName;
+        }
+
+        function scoreTopic(topicTitle, authorTokens, titleTokens, seriesTokens, hasSeriesIndex) {
             const t = ` ${norm(topicTitle)} `;
             let score = 0;
 
@@ -2688,7 +2787,7 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
             }
 
             if (authorTokens.length > 0 && (titleTokens.length > 0 || seriesTokens.length > 0)) score += 2;
-            if (seriesHit) score += 2;
+            if (seriesHit && hasSeriesIndex) score += 2;
 
             return score;
         }
@@ -2707,10 +2806,16 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
                 const authorTokens = buildAuthorTokens(currentBook.author);
                 const titleTokens = tokenize(currentBook.title);
                 const seriesTokens = currentBook.series ? tokenize(currentBook.series) : [];
+                const hasSeriesIndex = !!currentBook.seriesNum;
+                const nameTokens = [...titleTokens, ...seriesTokens];
 
-                const scored = rawResults.map(r => ({
+                const rough = rawResults.filter(r =>
+                    authorTokens.length === 0 || passesFilter(r.title, authorTokens, nameTokens)
+                );
+
+                const scored = rough.map(r => ({
                     ...r,
-                    score: scoreTopic(r.title, authorTokens, titleTokens, seriesTokens)
+                    score: scoreTopic(r.title, authorTokens, titleTokens, seriesTokens, hasSeriesIndex)
                 }))
                     .filter(r => r.score > 0)
                     .sort((a, b) => b.score - a.score);
@@ -2737,8 +2842,12 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
                         <div class="search-result-info">
                             <div class="search-result-title">${esc(r.title)}</div>
                             <div class="search-result-score">Совпадение: ${r.score}</div>
+                            <div class="search-result-url" style="font-size: 11px; color: var(--sub); margin-top: 4px; word-break: break-all; user-select: all;">${esc(r.url)}</div>
                         </div>
-                        <a href="javascript:void(0)" onclick="openForumTopic('${esc(r.url)}')" class="search-result-btn">Открыть</a>
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <button onclick="if(window.AndroidBridge && window.AndroidBridge.copyToClipboard) { window.AndroidBridge.copyToClipboard('${esc(r.url)}'); } else { navigator.clipboard?.writeText('${esc(r.url)}'); } status('✅ Ссылка скопирована', 'ok');" class="search-result-btn" title="Копировать ссылку">📋</button>
+                            <a href="javascript:void(0)" onclick="openForumTopic('${esc(r.url)}')" class="search-result-btn">Открыть</a>
+                        </div>
                     `;
                     container.appendChild(card);
                 });
@@ -2840,13 +2949,19 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
                     const authorTokens = buildAuthorTokens(currentBook.author);
                     const titleTokens = tokenize(currentBook.title);
                     const seriesTokens = currentBook.series ? tokenize(currentBook.series) : [];
+                    const hasSeriesIndex = !!currentBook.seriesNum;
+                    const nameTokens = [...titleTokens, ...seriesTokens];
 
-                    const scored = results.map(r => ({
+                    const rough = results.filter(r =>
+                        authorTokens.length === 0 || passesFilter(r.title, authorTokens, nameTokens)
+                    );
+
+                    const scored = rough.map(r => ({
                         title: r.title || '',
                         url: r.url || '',
                         author: r.author || '',
                         date: r.date || '',
-                        score: scoreTopic(r.title, authorTokens, titleTokens, seriesTokens)
+                        score: scoreTopic(r.title, authorTokens, titleTokens, seriesTokens, hasSeriesIndex)
                     }))
                     .filter(r => r.score > 0)
                     .sort((a, b) => b.score - a.score);

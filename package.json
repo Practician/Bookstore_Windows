@@ -1,6 +1,6 @@
 {
   "name": "bookstore",
-  "version": "1.0.5",
+  "version": "1.0.29",
   "description": "Bookstore Desktop Application",
   "main": "dist/Bookstore-Portable/resources/app/main.js",
   "scripts": {
