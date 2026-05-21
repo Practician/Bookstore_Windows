@@ -104,7 +104,7 @@ if (fs.existsSync(releaseDir)) {
   // Копируем JRE
   if (fs.existsSync(path.join(releaseDir, 'jre'))) {
     console.log('☕ Copying embedded JRE...');
-    fs.copySync(path.join(releaseDir, 'jre'), path.join(OUTPUT_DIR, 'jre'));
+    fs.copySync(path.join(releaseDir, 'jre'), path.join(resourcesDir, 'jre'));
   }
 }
 

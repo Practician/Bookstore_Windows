@@ -333,7 +333,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   downloadFile: (url, fileName) => ipcRenderer.invoke('download-file', url, fileName),
   onLoginSuccess: (callback) => ipcRenderer.on('login-success', () => callback()),
   onPublishProgress: (callback) => ipcRenderer.on('publish-progress', (event, message) => callback(message)),
-  onPublishError: (callback) => ipcRenderer.on('publish-error', (event, message) => callback(message))
+  onPublishError: (callback) => ipcRenderer.on('publish-error', (event, message) => callback(message)),
+  onTopicCreated: (callback) => ipcRenderer.on('topic-created', (event, url) => callback(url))
 });
 
 // Также добавляем api как алиас для electronAPI
@@ -357,5 +358,7 @@ contextBridge.exposeInMainWorld('api', {
   downloadFile: (url, fileName) => ipcRenderer.invoke('download-file', url, fileName),
   onLoginSuccess: (callback) => ipcRenderer.on('login-success', () => callback()),
   onPublishProgress: (callback) => ipcRenderer.on('publish-progress', (event, message) => callback(message)),
-  onPublishError: (callback) => ipcRenderer.on('publish-error', (event, message) => callback(message))
+  onPublishError: (callback) => ipcRenderer.on('publish-error', (event, message) => callback(message)),
+  onTopicCreated: (callback) => ipcRenderer.on('topic-created', (event, url) => callback(url))
 });
+

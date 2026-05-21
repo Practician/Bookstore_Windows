@@ -170,12 +170,13 @@ ipcMain.handle('parse-book', async (event, filePath) => {
   }
 });
 
-ipcMain.handle('search-4pda', async (event, query) => {
+ipcMain.handle('search-4pda', async (event, params) => {
   try {
+    const body = typeof params === 'string' ? { query: params } : params;
     const response = await fetch('http://127.0.0.1:8080/api/search-4pda', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query })
+      body: JSON.stringify(body)
     });
     return await response.json();
   } catch (e) {
@@ -270,6 +271,9 @@ ipcMain.handle('open-login-window', async () => {
     },
     title: 'Вход на 4PDA'
   });
+
+  // Set User-Agent to avoid being blocked by 4PDA or Cloudflare
+  loginWindow.webContents.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
 
   console.log('🌐 Loading 4PDA login page...');
   loginWindow.loadURL('https://4pda.to/forum/index.php?act=login');
@@ -391,6 +395,9 @@ ipcMain.handle('open-forum-window', async (event, bookData) => {
     title: 'Публикация на 4PDA'
   });
 
+  // Set User-Agent to avoid being blocked by 4PDA or Cloudflare
+  forumWindow.webContents.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
+
   // Загружаем cookies из backend перед открытием форума
   try {
     const response = await fetch('http://127.0.0.1:8080/api/auth-status');
@@ -442,8 +449,49 @@ ipcMain.handle('open-forum-window', async (event, bookData) => {
     pendingBookData = null;
   });
 
+  forumWindow.webContents.on('did-navigate', (event, url) => {
+    if (url.includes('showtopic=')) {
+      console.log('Topic created! URL:', url);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('topic-created', url);
+      }
+    }
+  });
+
   return true;
 });
+
+ipcMain.handle('publish-to-forum', async (event, bookData) => {
+  const publishWindow = new BrowserWindow({
+    width: 1200,
+    height: 800,
+    parent: mainWindow,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      webSecurity: true,
+      partition: 'persist:4pda'
+    },
+    title: 'Публикация на 4PDA'
+  });
+
+  console.log('🔄 Loading form for publish-to-forum in persist:4pda partition...');
+
+  await fillPublishForm(publishWindow, bookData);
+  publishWindow.loadURL('https://4pda.to/forum/index.php?act=zfw&f=218');
+
+  publishWindow.webContents.on('did-navigate', (event, url) => {
+    if (url.includes('showtopic=')) {
+      console.log('Topic created! URL:', url);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('topic-created', url);
+      }
+    }
+  });
+
+  return true;
+});
+
 
 // Заполнить форму на форуме
 async function fillForumForm(window, bookData) {
@@ -1085,25 +1133,3 @@ ipcMain.handle('open-publish-window', async (event, bookData) => {
   return true;
 });
 
-// Алиас для publish-to-forum - вызываем тот же код
-ipcMain.handle('publish-to-forum', async (event, bookData) => {
-  const publishWindow = new BrowserWindow({
-    width: 1200,
-    height: 800,
-    parent: mainWindow,
-    webPreferences: {
-      nodeIntegration: false,
-      contextIsolation: true,
-      webSecurity: true,
-      partition: 'persist:4pda'
-    },
-    title: 'Публикация на 4PDA'
-  });
-
-  console.log('🔄 Loading form for publish-to-forum in persist:4pda partition...');
-
-  await fillPublishForm(publishWindow, bookData);
-  publishWindow.loadURL('https://4pda.to/forum/index.php?act=zfw&f=218');
-
-  return true;
-});

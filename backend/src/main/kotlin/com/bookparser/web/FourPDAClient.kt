@@ -145,6 +145,81 @@ class FourPDAClient(private val authManager: AuthManager) {
         return norm(s).split(" ").filter { it.length >= 2 }
     }
 
+    // =========================================================
+    //  Повторяет buildAuthorTokens из kxSearch.ts:
+    //  фамилия, имя, отчество, инициалы, «Фамилия И.», «Фамилия И.О.»
+    // =========================================================
+    private fun buildAuthorTokens(authors: List<AuthorParam>): Set<String> {
+        val set = mutableSetOf<String>()
+        for (a in authors) {
+            val nfn = norm(a.firstName)
+            val nln = norm(a.lastName)
+            val nmn = norm(a.middleName)
+
+            if (nln.isNotEmpty()) set.add(nln)
+            if (nfn.isNotEmpty()) set.add(nfn)
+            if (nmn.isNotEmpty()) set.add(nmn)
+
+            val ini = (if (nfn.isNotEmpty()) nfn[0].toString() else "") +
+                      (if (nmn.isNotEmpty()) nmn[0].toString() else "")
+            if (ini.isNotEmpty()) set.add(ini)
+            if (ini.isNotEmpty()) set.add("${ini[0]}.")
+            if (ini.length == 2) set.add("${ini[0]}.${ini[1]}.")
+            if (nln.isNotEmpty() && nfn.isNotEmpty()) set.add("$nln ${nfn[0]}.")
+            if (nln.isNotEmpty() && ini.length == 2) set.add("$nln ${ini[0]}.${ini[1]}.")
+            if (nln.isNotEmpty() && nfn.isNotEmpty()) set.add("$nln-${nfn[0]}.")
+        }
+        return set
+    }
+
+    private fun passesFilter(topicTitle: String, authorTokens: Set<String>, nameTokens: List<String>): Boolean {
+        val t = " ${norm(topicTitle)} "
+        val hasAuthor = authorTokens.isEmpty() || authorTokens.any { tok ->
+            t.contains(" $tok ") || t.contains(" $tok-") || t.contains("-$tok ") || t.contains(tok)
+        }
+        val hasName = nameTokens.isEmpty() || nameTokens.any { tok ->
+            t.contains(" $tok ") || t.contains(" $tok-") || t.contains("-$tok ") || t.contains(tok)
+        }
+        return hasAuthor && hasName
+    }
+
+    private fun scoreTopic(
+        topicTitle: String,
+        authorTokens: Set<String>,
+        titleTokens: List<String>,
+        seriesTokens: List<String>,
+        hasSeriesIndex: Boolean
+    ): Int {
+        val t = " ${norm(topicTitle)} "
+        var score = 0
+
+        for (tok in titleTokens) {
+            score += when {
+                t.contains(" $tok ") || t.contains(" $tok-") || t.contains("-$tok ") -> 3
+                t.contains(tok) -> 1
+                else -> 0
+            }
+        }
+        var seriesHit = false
+        for (tok in seriesTokens) {
+            if (t.contains(" $tok ") || t.contains(" $tok-") || t.contains("-$tok ")) {
+                score += 3; seriesHit = true
+            } else if (t.contains(tok)) {
+                score += 1; seriesHit = true
+            }
+        }
+        for (tok in authorTokens) {
+            score += when {
+                t.contains(" $tok ") || t.contains(" $tok-") || t.contains("-$tok ") -> 2
+                t.contains(tok) -> 1
+                else -> 0
+            }
+        }
+        if (authorTokens.isNotEmpty() && (titleTokens.isNotEmpty() || seriesTokens.isNotEmpty())) score += 2
+        if (seriesHit && hasSeriesIndex) score += 2
+        return score
+    }
+
     private suspend fun getLofiIndex(): List<KxTopic> {
         if (CACHE_FILE.exists() && System.currentTimeMillis() - CACHE_FILE.lastModified() < CACHE_TTL_MS) {
             try {
@@ -234,7 +309,54 @@ class FourPDAClient(private val authManager: AuthManager) {
     }
 
     /**
-     * Поиск книг на форуме через локальный Lo-Fi индекс
+     * Структурированный поиск по автору/названию/серии (по образцу kxSearch.ts: findCandidates)
+     */
+    suspend fun searchBooksStructured(
+        authors: List<AuthorParam>,
+        title: String,
+        seriesName: String = "",
+        seriesIndex: Int? = null
+    ): SearchResult {
+        try {
+            logger.info { "=== STRUCTURED SEARCH: title='$title' series='$seriesName' authors=$authors ===" }
+            val index = getLofiIndex()
+
+            val authorTokens = buildAuthorTokens(authors)
+            val titleTokens  = tokenize(title)
+            val seriesTokens = if (seriesName.isNotBlank()) tokenize(seriesName) else emptyList()
+            val hasSeriesIndex = seriesIndex != null
+            val nameTokens = titleTokens + seriesTokens
+
+            val rough = index.filter { topic ->
+                passesFilter(topic.titleRaw, authorTokens, nameTokens)
+            }
+
+            val scored = rough
+                .map { topic -> Pair(topic, scoreTopic(topic.titleRaw, authorTokens, titleTokens, seriesTokens, hasSeriesIndex)) }
+                .filter { it.second > 0 }
+                .sortedByDescending { it.second }
+                .take(20)
+
+            val books = scored.map {
+                BookSearchResult(
+                    title  = it.first.titleRaw,
+                    url    = it.first.urlFull,
+                    author = "",
+                    date   = ""
+                )
+            }
+
+            logger.info { "Structured search found ${books.size} results" }
+            return SearchResult(true, books)
+
+        } catch (e: Exception) {
+            logger.error(e) { "Structured search failed" }
+            return SearchResult(false, emptyList(), "Ошибка поиска: ${e.message}")
+        }
+    }
+
+    /**
+     * Поиск книг на форуме через локальный Lo-Fi индекс (фоллбак по строке)
      */
     suspend fun searchBooks(query: String): SearchResult {
         try {
@@ -257,7 +379,7 @@ class FourPDAClient(private val authManager: AuthManager) {
                 
                 if (score > 0) Pair(topic, score) else null
             }.sortedByDescending { it.second }
-             .take(20) // возвращаем топ 20 совпадений
+             .take(20)
             
             val books = scored.map { 
                 BookSearchResult(

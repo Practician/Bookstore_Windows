@@ -11,8 +11,8 @@
     <script src="assets/jszip.min.js"></script>
     <script src="assets/pdf.min.js"></script>
     <script>
-        console.log('=== PARSER.HTML LOADED - VERSION 2026-05-16-06:53 ===');
-        window.PARSER_VERSION = '2026-05-16-06:53';
+        console.log('=== PARSER.HTML LOADED - VERSION 2026-05-21-12:52 ===');
+        window.PARSER_VERSION = '2026-05-21-12:52';
     </script>
     <style>
         :root {
@@ -1466,7 +1466,7 @@
                 offset += b.byteLength;
             }
 
-            const zip = await JSZip.loadAsync(combined);
+            const zip = await JSZip.loadAsync(combined, { decodeFileName: function(bytes) { try { return new TextDecoder('cp866').decode(bytes); } catch(e) { return new TextDecoder('windows-1251').decode(bytes); } } });
             const found = await parseFB2Zip(zip, 0);
             if (!found) throw new Error('Книги не найдены в многотомном архиве');
         }
@@ -1481,12 +1481,12 @@
                     await parseFB2File(file);
                     addBook();
                 } else if (lo.endsWith('.epub')) {
-                    const zip = await JSZip.loadAsync(file);
+                    const zip = await JSZip.loadAsync(file, { decodeFileName: function(bytes) { try { return new TextDecoder('cp866').decode(bytes); } catch(e) { return new TextDecoder('windows-1251').decode(bytes); } } });
                     await parseEPUB(zip);
                     addBook();
                 } else if (lo.endsWith('.zip')) {
                     console.log('[processFile] ZIP file detected, loading with JSZip...');
-                    const zip = await JSZip.loadAsync(file);
+                    const zip = await JSZip.loadAsync(file, { decodeFileName: function(bytes) { try { return new TextDecoder('cp866').decode(bytes); } catch(e) { return new TextDecoder('windows-1251').decode(bytes); } } });
                     console.log('[processFile] ZIP loaded, files inside:', Object.keys(zip.files));
                     const found = await parseFB2Zip(zip, 0);
                     console.log('[processFile] parseFB2Zip returned:', found);
@@ -1550,15 +1550,20 @@
             // Always generate filename according to the new format
             currentBook.filename = makeFilename(currentBook);
             // Deduplicate: don't add if same author+title+series+seriesNum already exists
+            // (but allow if filenames differ — e.g. two books with identical metadata but different source files)
             const norm = s => (s || '').toLowerCase().replace(/[._\-—–\s]+/g, ' ').trim();
             const isDuplicate = books.some(b =>
                 norm(b.author) === norm(currentBook.author) &&
                 norm(b.title) === norm(currentBook.title) &&
                 norm(b.series) === norm(currentBook.series) &&
-                norm(b.seriesNum) === norm(currentBook.seriesNum)
+                norm(b.seriesNum) === norm(currentBook.seriesNum) &&
+                norm(b.originalFilename || '') === norm(currentBook.originalFilename || '')
             );
             if (!isDuplicate) {
                 books.push({ ...currentBook });
+                console.log(`[addBook] Added book: "${currentBook.title}" by "${currentBook.author}", series="${currentBook.series}" #${currentBook.seriesNum}, total books: ${books.length}`);
+            } else {
+                console.warn(`[addBook] Skipped duplicate: "${currentBook.title}" by "${currentBook.author}", series="${currentBook.series}" #${currentBook.seriesNum}`);
             }
             // Auto-search on first book only
             if (books.length === 1 && currentBook.title) {
@@ -1683,27 +1688,53 @@
         async function parseFB2Zip(zip, depth) {
             if (depth > MAX_DEPTH) return false;
             let found = false;
-            for (const [name, entry] of Object.entries(zip.files)) {
-                if (entry.dir) continue;
+            const fileEntries = Object.entries(zip.files);
+            console.log(`[parseFB2Zip] depth=${depth}, total entries: ${fileEntries.length}, names:`, fileEntries.map(([n]) => n));
+            for (let _i = 0; _i < fileEntries.length; _i++) {
+                const [name, entry] = fileEntries[_i];
+                console.log(`[parseFB2Zip] Loop iteration ${_i}/${fileEntries.length}: name="${name}", dir=${entry.dir}`);
+                if (entry.dir) { console.log(`[parseFB2Zip] Skipping directory: ${name}`); continue; }
                 const lo = name.toLowerCase();
+                console.log(`[parseFB2Zip] lo="${lo}", endsWith .fb2: ${lo.endsWith('.fb2')}, endsWith .zip: ${lo.endsWith('.zip')}`);
                 if (lo.endsWith('.fb2')) {
-                    resetBook();
-                    const raw = await entry.async('arraybuffer');
-                    const u8 = new Uint8Array(raw);
-                    const hd = new TextDecoder('ascii').decode(u8.slice(0, 300));
-                    const enc = /encoding=["'](windows-1251|cp1251)/i.test(hd) ? 'windows-1251' : 'utf-8';
-                    const txt = new TextDecoder(enc, { fatal: false }).decode(u8);
-                    await parseFB2Text(txt);
-                    currentBook.originalFB2 = txt;
-                    currentBook.encoding = enc;
-                    currentBook.filename = name;
-                    addBook();
-                    found = true;
+                    console.log(`[parseFB2Zip] Processing FB2: ${name}`);
+                    try {
+                        resetBook();
+                        const raw = await entry.async('arraybuffer');
+                        console.log(`[parseFB2Zip] Got arraybuffer for ${name}, size=${raw.byteLength}`);
+                        const u8 = new Uint8Array(raw);
+                        const hd = new TextDecoder('ascii').decode(u8.slice(0, 300));
+                        const enc = /encoding=["'](windows-1251|cp1251)/i.test(hd) ? 'windows-1251' : 'utf-8';
+                        const txt = new TextDecoder(enc, { fatal: false }).decode(u8);
+                        console.log(`[parseFB2Zip] Decoded text for ${name}, length=${txt.length}, enc=${enc}`);
+                        await parseFB2Text(txt);
+                        console.log(`[parseFB2Zip] parseFB2Text done for ${name}`);
+                        currentBook.originalFB2 = txt;
+                        currentBook.encoding = enc;
+                        currentBook.filename = name;
+                        currentBook.originalFilename = name; // for dedup key
+                        const booksBefore = books.length;
+                        addBook();
+                        const booksAfter = books.length;
+                        console.log(`[parseFB2Zip] addBook: before=${booksBefore}, after=${booksAfter}, title="${currentBook.title}", author="${currentBook.author}", series="${currentBook.series}", seriesNum="${currentBook.seriesNum}"`);
+                        found = true;
+                    } catch (e) {
+                        console.error(`[parseFB2Zip] Error parsing ${name}:`, e.message, e.stack);
+                        status(`⚠️ Ошибка при разборе файла ${name}: ${e.message}`, 'inf');
+                    }
                 } else if (lo.endsWith('.zip')) {
-                    const nested = await JSZip.loadAsync(await entry.async('arraybuffer'));
-                    if (await parseFB2Zip(nested, depth + 1)) found = true;
+                    console.log(`[parseFB2Zip] Found nested ZIP: ${name}`);
+                    try {
+                        const nested = await JSZip.loadAsync(await entry.async('arraybuffer'), { decodeFileName: function(bytes) { try { return new TextDecoder('cp866').decode(bytes); } catch(e) { return new TextDecoder('windows-1251').decode(bytes); } } });
+                        if (await parseFB2Zip(nested, depth + 1)) found = true;
+                    } catch (e) {
+                        console.error(`[parseFB2Zip] Error loading nested zip ${name}:`, e.message);
+                    }
+                } else {
+                    console.log(`[parseFB2Zip] Skipping unsupported file: ${name}`);
                 }
             }
+            console.log(`[parseFB2Zip] depth=${depth} done, found=${found}, total books now: ${books.length}`);
             return found;
         }
 

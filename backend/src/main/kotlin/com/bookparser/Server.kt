@@ -3,6 +3,7 @@ package com.bookparser
 import com.bookparser.parser.Parser_FB2
 import com.bookparser.parser.Fb2Metadata
 import com.bookparser.web.AuthManager
+import com.bookparser.web.AuthorParam
 import com.bookparser.web.FourPDAClient
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
@@ -67,19 +68,26 @@ data class TranslateResponse(
 )
 
 @Serializable
-data class SearchRequest(val query: String)
+data class SearchRequest(
+    val query:       String = "",
+    val authors:     List<AuthorParam> = emptyList(),
+    val title:       String = "",
+    val seriesName:  String = "",
+    val seriesIndex: Int?   = null
+)
 
 @Serializable
 data class SearchResponse(
     val success: Boolean,
-    val results: List<SearchResult>? = null,
+    val books: List<SearchResult>? = null,   // новое название поля, как в preload
+    val results: List<SearchResult>? = null, // обратная совместимость
     val error: String? = null
 )
 
 @Serializable
 data class SearchResult(
     val title: String,
-    val url: String,
+    val url:   String,
     val author: String? = null
 )
 
@@ -227,25 +235,25 @@ fun main() {
 
             post("/api/search-4pda") {
                 try {
-                    val request = call.receive<SearchRequest>()
-                    logger.info { "Searching 4PDA: ${request.query}" }
+                    val req = call.receive<SearchRequest>()
+                    logger.info { "Searching 4PDA: title='${req.title}' query='${req.query}' authors=${req.authors.size}" }
 
                     val result = withContext(Dispatchers.IO) {
-                        fourPDAClient.searchBooks(request.query)
+                        if (req.authors.isNotEmpty() || req.title.isNotBlank() || req.seriesName.isNotBlank()) {
+                            // Структурированный поиск по автору/названию/серии
+                            val authors = req.authors.map { com.bookparser.web.AuthorParam(it.lastName, it.firstName, it.middleName) }
+                            fourPDAClient.searchBooksStructured(authors, req.title, req.seriesName, req.seriesIndex)
+                        } else {
+                            // fallback — простой строковый поиск
+                            fourPDAClient.searchBooks(req.query)
+                        }
                     }
 
                     if (result.success) {
-                        call.respond(SearchResponse(
-                            success = true,
-                            results = result.results.map {
-                                SearchResult(it.title, it.url, it.author)
-                            }
-                        ))
+                        val list = result.results.map { SearchResult(it.title, it.url, it.author) }
+                        call.respond(SearchResponse(success = true, books = list, results = list))
                     } else {
-                        call.respond(SearchResponse(
-                            success = false,
-                            error = result.error ?: "Ошибка поиска"
-                        ))
+                        call.respond(SearchResponse(success = false, error = result.error ?: "Ошибка поиска"))
                     }
 
                 } catch (e: Exception) {

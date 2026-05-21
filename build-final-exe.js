@@ -4,6 +4,9 @@ const path = require('path');
 const JavaScriptObfuscator = require('javascript-obfuscator');
 const { minify } = require('html-minifier');
 const { execSync } = require('child_process');
+process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
+process.env.ELECTRON_BUILDER_ALLOW_HANDLE_NOT_ADMIN = 'true';
+process.env.WIN_CODESIGN_DIR = "C:\\Users\\Admistrator\\AppData\\Local\\electron-builder\\Cache\\winCodeSign\\winCodeSign-2.6.0";
 
 const BUILD_DIR = 'build-temp-exe';
 const SOURCE_DIR = 'electron';
@@ -130,13 +133,9 @@ async function build() {
       ],
       win: {
         target: ['nsis'],
-        icon: pkg.build.win.icon
-      },
-      nsis: {
-        ...pkg.build.nsis,
-        oneClick: false,
-        allowToChangeInstallationDirectory: true,
-        artifactName: "Bookstore-Setup-${version}.exe"
+        icon: pkg.build.win.icon,
+        publish: null,
+        cscLink: null
       }
     };
     
