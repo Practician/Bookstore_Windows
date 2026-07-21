@@ -1,12 +1,13 @@
 {
   "name": "bookstore",
-  "version": "1.0.31",
+  "version": "1.0.32",
   "description": "Bookstore Desktop Application",
   "main": "dist/Bookstore-Portable/resources/app/main.js",
   "scripts": {
     "obfuscate": "node build-obfuscate.js",
     "pack-asar": "node build-asar.js",
-    "build": "npm run obfuscate && npm run pack-asar && electron-builder"
+    "build": "node prepare-jre.js && npm run obfuscate && npm run pack-asar && electron-builder",
+    "build:protected": "node build-protected.js"
   },
   "build": {
     "appId": "com.bookstore.app",

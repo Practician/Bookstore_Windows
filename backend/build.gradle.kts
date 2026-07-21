@@ -4,6 +4,15 @@ plugins {
     application
 }
 
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath("com.guardsquare:proguard-gradle:7.5.0")
+    }
+}
+
 group = "com.bookparser"
 version = "1.0.1"
 
@@ -53,6 +62,53 @@ tasks.jar {
     }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     from(configurations.runtimeClasspath.get().map { if (it.isDirectory) it else zipTree(it) })
+}
+
+tasks.register<proguard.gradle.ProGuardTask>("protectedJar") {
+    dependsOn(tasks.jar)
+    outputs.upToDateWhen { false }
+
+    val inputJar = tasks.jar.get().archiveFile.get().asFile
+    val outputJar = layout.buildDirectory.file("libs/bookstore-backend-1.0.1-protected.jar").get().asFile
+
+    injars(inputJar)
+    outjars(outputJar)
+
+    // Java 17 runtime classes are supplied by the embedded JRE at run time.
+    fileTree("${System.getProperty("java.home")}/jmods") {
+        include("*.jmod")
+    }.files.forEach { module ->
+        libraryjars(
+            mapOf("jarfilter" to "!**.jar", "filter" to "!module-info.class"),
+            module
+        )
+    }
+
+    dontshrink()
+    dontoptimize()
+    dontwarn()
+    dontnote()
+    adaptclassstrings()
+    keepattributes("Exceptions,InnerClasses,Signature,Deprecated,*Annotation*,EnclosingMethod")
+
+    // Entry point and reflection-heavy third-party frameworks must retain their API.
+    keep("public class com.bookparser.ServerKt { public static void main(java.lang.String[]); }")
+    keep("class io.ktor.** { *; }")
+    keep("class io.netty.** { *; }")
+    keep("class kotlinx.** { *; }")
+    keep("class kotlin.** { *; }")
+    keep("class okhttp3.** { *; }")
+    keep("class okio.** { *; }")
+    keep("class org.slf4j.** { *; }")
+    keep("class ch.qos.logback.** { *; }")
+    keep("class org.jsoup.** { *; }")
+    keep("class org.apache.pdfbox.** { *; }")
+    keep("class org.xmlpull.** { *; }")
+
+    // kotlinx.serialization generates companion serializers referenced by name.
+    keep("@kotlinx.serialization.Serializable class com.bookparser.** { *; }")
+    keep("class com.bookparser.**\$\$serializer { *; }")
+    keepclassmembers("class com.bookparser.** { ** Companion; }")
 }
 
 tasks.test {

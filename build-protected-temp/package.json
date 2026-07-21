@@ -1,0 +1,68 @@
+{
+  "name": "bookstore-windows",
+  "version": "1.0.32",
+  "description": "Bookstore for Windows (protected build)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "node ../prepare-jre.js && electron-builder --dir",
+    "build:portable": "node ../prepare-jre.js && electron-builder --win nsis"
+  },
+  "keywords": [
+    "bookstore",
+    "parser",
+    "4pda",
+    "fb2",
+    "epub"
+  ],
+  "author": "Bookstore Team",
+  "license": "MIT",
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "28.3.3",
+    "electron-builder": "^24.0.0"
+  },
+  "build": {
+    "appId": "com.bookparser.windows",
+    "productName": "Bookstore",
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "renderer/assets/logo.png",
+      "signAndEditExecutable": false,
+      "artifactName": "Bookstore-Protected-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "Bookstore-Protected-Setup-${version}.exe"
+    },
+    "extraResources": [
+      {
+        "from": "bookstore-backend-1.0.1.jar",
+        "to": "bookstore-backend-1.0.1.jar"
+      },
+      {
+        "from": "jre",
+        "to": "jre",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "files": [
+      "main.js",
+      "book-search.js",
+      "preload.js",
+      "renderer/**/*"
+    ],
+    "asar": true,
+    "directories": {
+      "output": "C:\\Users\\Administrator\\Documents\\bookstore windows\\release-protected"
+    }
+  }
+}

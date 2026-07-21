@@ -11,12 +11,13 @@ process.env.WIN_CODESIGN_DIR = "C:\\Users\\Admistrator\\AppData\\Local\\electron
 const BUILD_DIR = 'build-temp-exe';
 const SOURCE_DIR = 'electron';
 const BACKEND_JAR = 'backend/build/libs/bookstore-backend-1.0.1.jar';
-const JRE_SOURCE = 'release/win-unpacked/jre';
+const JRE_SOURCE = 'jre';
 
 console.log('🚀 Starting final EXE build process...\n');
 
 async function build() {
   try {
+    require('./prepare-jre').ensureEmbeddedJre();
     // 0. Increment Version
     console.log('📈 Incrementing version...');
     const mainPkgPath = 'package.json';
@@ -62,7 +63,7 @@ async function build() {
 
     // 3. Obfuscate JS
     console.log('🔒 Obfuscating JavaScript files...');
-    const jsFiles = ['main.js', 'preload.js', 'renderer/translator-functions.js'];
+    const jsFiles = ['main.js', 'book-search.js', 'preload.js', 'renderer/translator-functions.js'];
     jsFiles.forEach(file => {
       const filePath = path.join(BUILD_DIR, file);
       if (fs.existsSync(filePath)) {
@@ -85,7 +86,7 @@ async function build() {
 
     // 4. Minify HTML
     console.log('📦 Minifying HTML files...');
-    const htmlFiles = ['renderer/parser.html', 'renderer/translator.html'];
+    const htmlFiles = ['renderer/parser.html', 'renderer/search.html', 'renderer/translator.html'];
     htmlFiles.forEach(file => {
       const filePath = path.join(BUILD_DIR, file);
       if (fs.existsSync(filePath)) {

@@ -1,364 +1,160 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, clipboard } = require('electron');
 
-// Создаем AndroidBridge для совместимости с существующим кодом
-contextBridge.exposeInMainWorld('AndroidBridge', {
-  selectFiles: async () => {
-    const files = await ipcRenderer.invoke('select-files');
-    if (window.onFilesSelected) {
-      window.onFilesSelected(files);
-    }
-    return files;
-  },
+let stagedFiles = [];
 
-  log: (msg) => {
-    console.log('[Android Bridge]', msg);
-  },
+async function requestJson(url, options = {}) {
+  const response = await fetch(url, options);
+  return response.json();
+}
 
-  showToast: (msg) => {
-    console.log('[Toast]', msg);
-  },
+function parseHeaders(headersJson) {
+  if (!headersJson) return {};
+  if (typeof headersJson === 'object') return headersJson;
+  try { return JSON.parse(headersJson); } catch (_) { return {}; }
+}
 
-  openTranslator: () => {
-    ipcRenderer.invoke('load-translator');
-  },
+async function nativeHttp(url, method, body, headersJson, proxy = {}) {
+  const result = await ipcRenderer.invoke('translator-http-request', {
+    url,
+    method,
+    body,
+    headers: parseHeaders(headersJson),
+    proxy
+  });
+  if (!result.success) throw new Error(result.error || 'Сетевая ошибка');
+  return result.text;
+}
 
-  openParser: () => {
-    ipcRenderer.invoke('load-parser');
-  },
+const androidBridge = {
+  selectFiles: () => ipcRenderer.invoke('select-files'),
+  log: message => console.log('[Bookstore]', message),
+  showToast: message => console.log('[Bookstore]', message),
+  openTranslator: () => ipcRenderer.invoke('load-translator'),
+  openSearchTab: initialQuery => ipcRenderer.invoke('load-search', initialQuery || ''),
+  openParser: () => ipcRenderer.invoke('load-parser'),
+  goBack: () => ipcRenderer.invoke('load-parser'),
 
-  saveFile: async (data, fileName, mimeType) => {
-    try {
-      const result = await ipcRenderer.invoke('save-file', fileName, data);
-      console.log('[AndroidBridge] File saved:', fileName);
-      return result;
-    } catch (error) {
-      console.error('[AndroidBridge] Save file error:', error);
-      return null;
-    }
-  },
+  saveFile: (base64Data, fileName, mimeType) =>
+    ipcRenderer.invoke('save-base64-file', fileName, base64Data, mimeType),
 
   getAuthState: async () => {
-    try {
-      const response = await fetch('http://127.0.0.1:8080/api/auth-status');
-      return await response.json();
-    } catch (error) {
-      return { isLoggedIn: false, username: '' };
-    }
+    try { return await requestJson('http://127.0.0.1:8080/api/auth-status'); }
+    catch (_) { return { isLoggedIn: false, username: '' }; }
   },
 
   logoutFromForum: async () => {
     try {
-      const response = await fetch('http://127.0.0.1:8080/api/logout-4pda', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
-      });
-      const result = await response.json();
-      if (window.onLogoutComplete) {
-        window.onLogoutComplete(result);
-      }
-      return result;
+      return await requestJson('http://127.0.0.1:8080/api/logout-4pda', { method: 'POST' });
     } catch (error) {
       return { success: false, message: error.message };
     }
   },
 
-  parseForumPost: async (url) => {
+  parseForumPost: async url => {
     try {
-      console.log('[AndroidBridge] parseForumPost called with URL:', url);
-      const response = await fetch('http://127.0.0.1:8080/api/parse-post', {
+      return await requestJson('http://127.0.0.1:8080/api/parse-post', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url })
       });
-      const result = await response.json();
-      console.log('[AndroidBridge] parseForumPost result:', result);
-
-      // Вызываем callback напрямую через dispatchEvent
-      const event = new CustomEvent('postParsed', { detail: result });
-      window.dispatchEvent(event);
-
-      return result;
     } catch (error) {
-      console.error('[AndroidBridge] parseForumPost error:', error);
-      const errorResult = { success: false, error: error.message };
-
-      const event = new CustomEvent('postParsed', { detail: errorResult });
-      window.dispatchEvent(event);
-
-      return errorResult;
-    }
-  },
-
-  copyToClipboard: (text) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(() => {
-        console.log('[AndroidBridge] Copied to clipboard');
-      }).catch(err => {
-        console.error('[AndroidBridge] Copy failed:', err);
-      });
-    }
-  },
-
-  stageBookFile: (fileName, base64Data, mimeType) => {
-    console.log('[AndroidBridge] Staging book file:', fileName);
-    // Сохраняем локально в окне для формирования запроса публикации
-    if (!window.stagedFiles) window.stagedFiles = [];
-    window.stagedFiles.push({ fileName, base64Data, mimeType });
-
-    ipcRenderer.invoke('stage-book-file', fileName, base64Data, mimeType);
-  },
-
-  getStagedFiles: () => {
-    return window.stagedFiles || [];
-  },
-
-  clearStagedFiles: () => {
-    window.stagedFiles = [];
-    ipcRenderer.invoke('clear-staged-files');
-  },
-
-  sendBookDataToForum: (jsonData) => {
-    console.log('[AndroidBridge] Sending book data to forum via publish-to-forum');
-    const data = typeof jsonData === 'string' ? JSON.parse(jsonData) : jsonData;
-    ipcRenderer.invoke('publish-to-forum', data);
-  },
-
-  sendBBCodeToForumWithTitle: (bbCode, title) => {
-    console.log('[AndroidBridge] Sending BB code with title:', title);
-  },
-
-  sendBBCodeToForum: (bbCode) => {
-    console.log('[AndroidBridge] Sending BB code to forum');
-  },
-
-  // === НОВЫЕ МЕТОДЫ ДЛЯ СОВМЕСТИМОСТИ С ANDROID ===
-
-  showToast: (message) => {
-    console.log('[Toast]', message);
-    // TODO: Можно добавить визуальное уведомление через HTML
-  },
-
-  loginToForum: async (username, password) => {
-    try {
-      const response = await fetch('http://127.0.0.1:8080/api/login-4pda', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
-      });
-      const result = await response.json();
-
-      if (result.success && window.onAuthStateChanged) {
-        window.onAuthStateChanged(true, username);
-      }
-
-      return result;
-    } catch (error) {
-      console.error('[AndroidBridge] Login error:', error);
-      return { success: false, message: error.message };
-    }
-  },
-
-  openForumUrl: (url) => {
-    console.log('[AndroidBridge] Opening forum URL:', url);
-    ipcRenderer.invoke('open-forum-url', url);
-  },
-
-  returnToForum: () => {
-    console.log('[AndroidBridge] Returning to forum');
-    ipcRenderer.invoke('show-forum-view');
-  },
-
-  returnToParser: () => {
-    console.log('[AndroidBridge] Returning to parser');
-    ipcRenderer.invoke('load-parser');
-  },
-
-  searchOnForum: async (query) => {
-    try {
-      console.log('[AndroidBridge] Searching on forum:', query);
-      const response = await fetch('http://127.0.0.1:8080/api/search-4pda', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query })
-      });
-      const result = await response.json();
-
-      if (window.onSearchFinished) {
-        window.onSearchFinished(result.results || []);
-      }
-
-      return result;
-    } catch (error) {
-      console.error('[AndroidBridge] Search error:', error);
-      if (window.onSearchFinished) {
-        window.onSearchFinished([]);
-      }
       return { success: false, error: error.message };
     }
   },
 
-  goBack: () => {
-    console.log('[AndroidBridge] Going back');
-    window.history.back();
+  copyToClipboard: text => clipboard.writeText(String(text || '')),
+
+  stageBookFile: (fileName, base64Data, mimeType) => {
+    stagedFiles.push({ fileName, base64Data, mimeType });
+    return ipcRenderer.invoke('stage-book-file', fileName, base64Data, mimeType);
   },
-
-  // Методы для переводчика
-  saveSetting: (key, value) => {
-    try {
-      localStorage.setItem(`setting_${key}`, value);
-      console.log('[AndroidBridge] Setting saved:', key);
-    } catch (error) {
-      console.error('[AndroidBridge] Save setting error:', error);
-    }
-  },
-
-  getSetting: (key, defaultVal) => {
-    try {
-      const value = localStorage.getItem(`setting_${key}`);
-      if (value !== null) {
-        return value;
-      }
-
-      // Дефолтные ключи как в Android
-      if (key === 'google_pa_key') {
-        return 'AIzaSy' + 'DLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA';
-      }
-
-      return defaultVal;
-    } catch (error) {
-      console.error('[AndroidBridge] Get setting error:', error);
-      return defaultVal;
-    }
-  },
-
-  nativeRequest: async (url, method, body, headersJson, callbackJsId) => {
-    try {
-      const headers = headersJson ? JSON.parse(headersJson) : {};
-
-      const options = {
-        method: method,
-        headers: headers
-      };
-
-      if (method.toUpperCase() === 'POST' && body) {
-        options.body = body;
-      }
-
-      const response = await fetch(url, options);
-      const responseText = await response.text();
-
-      if (response.ok) {
-        const b64 = btoa(unescape(encodeURIComponent(responseText)));
-        if (window.onNativeResponse) {
-          window.onNativeResponse(callbackJsId, null, b64);
-        }
-      } else {
-        const errorMsg = `HTTP ${response.status}: ${responseText}`;
-        const b64Err = btoa(unescape(encodeURIComponent(errorMsg)));
-        if (window.onNativeResponse) {
-          window.onNativeResponse(callbackJsId, b64Err, null);
-        }
-      }
-    } catch (error) {
-      const b64Err = btoa(unescape(encodeURIComponent(error.message)));
-      if (window.onNativeResponse) {
-        window.onNativeResponse(callbackJsId, b64Err, null);
-      }
-    }
-  },
-
-  doGeminiAuth: () => {
-    console.log('[AndroidBridge] Opening Gemini auth');
-    window.open('https://aistudio.google.com/app/apikey', '_blank');
-  },
-
-  onAutoExtractedKey: (key) => {
-    console.log('[AndroidBridge] Auto extracted key received');
-    if (window.onGeminiKeyReceived) {
-      window.onGeminiKeyReceived(key);
-    }
-  }
-});
-
-// Также создаем Android для совместимости
-contextBridge.exposeInMainWorld('Android', {
-  selectFiles: async () => {
-    const files = await ipcRenderer.invoke('select-files');
-    if (window.onFilesSelected) {
-      window.onFilesSelected(files);
-    }
-    return files;
-  },
-  log: (msg) => console.log('[Android]', msg),
-  showToast: (msg) => console.log('[Toast]', msg),
-  openTranslator: () => ipcRenderer.invoke('load-translator'),
-  openParser: () => ipcRenderer.invoke('load-parser'),
-  saveFile: async (data, fileName, mimeType) => {
-    try {
-      return await ipcRenderer.invoke('save-file', fileName, data);
-    } catch (error) {
-      console.error('[Android] Save file error:', error);
-      return null;
-    }
-  },
-
-  getStagedFiles: () => {
-    return window.stagedFiles || [];
-  },
-
+  getStagedFiles: () => stagedFiles.slice(),
   clearStagedFiles: () => {
-    window.stagedFiles = [];
+    stagedFiles = [];
     return ipcRenderer.invoke('clear-staged-files');
-  }
-});
+  },
 
-// Оригинальный electronAPI для дополнительных функций
-contextBridge.exposeInMainWorld('electronAPI', {
+  sendBookDataToForum: jsonData => {
+    const data = typeof jsonData === 'string' ? JSON.parse(jsonData) : jsonData;
+    return ipcRenderer.invoke('publish-to-forum', data);
+  },
+  sendBBCodeToForumWithTitle: () => undefined,
+  sendBBCodeToForum: () => undefined,
+  openForumUrl: url => ipcRenderer.invoke('open-forum-url', url),
+  returnToForum: () => ipcRenderer.invoke('show-forum-view'),
+  returnToParser: () => ipcRenderer.invoke('load-parser'),
+
+  searchOnForum: async query => {
+    try {
+      return await requestJson('http://127.0.0.1:8080/api/search-4pda', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query })
+      });
+    } catch (error) {
+      return { success: false, error: error.message, results: [] };
+    }
+  },
+
+  downloadFile: (url, fileName) => ipcRenderer.invoke('download-file', url, fileName),
+  saveSetting: (key, value) => localStorage.setItem(`setting_${key}`, value),
+  getSetting: (key, defaultValue) => localStorage.getItem(`setting_${key}`) ?? defaultValue,
+
+  nativeRequest: (url, method, body, headersJson) =>
+    nativeHttp(url, method, body, headersJson),
+  nativeRequestWithProxy: (url, method, body, headersJson, callbackId, proxyType, proxyHost, proxyPort) =>
+    nativeHttp(url, method, body, headersJson, {
+      type: proxyType,
+      host: proxyHost,
+      port: Number(proxyPort) || 0
+    }),
+  doGeminiAuth: () => ipcRenderer.invoke('open-external-url', 'https://aistudio.google.com/app/apikey'),
+  setKeepScreenOn: () => undefined,
+  vibrate: () => undefined
+};
+
+const electronApi = {
   selectFiles: () => ipcRenderer.invoke('select-files'),
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   saveFile: (defaultPath, content) => ipcRenderer.invoke('save-file', defaultPath, content),
+  saveBase64File: (fileName, content, mimeType) => ipcRenderer.invoke('save-base64-file', fileName, content, mimeType),
   loadTranslator: () => ipcRenderer.invoke('load-translator'),
+  loadSearch: initialQuery => ipcRenderer.invoke('load-search', initialQuery || ''),
   loadParser: () => ipcRenderer.invoke('load-parser'),
   openLoginWindow: () => ipcRenderer.invoke('open-login-window'),
-  openForumWindow: (bookData) => ipcRenderer.invoke('open-forum-window', bookData),
-  publishToForum: (bookData) => ipcRenderer.invoke('publish-to-forum', bookData),
-  stageBookFile: (fileName, base64Data, mimeType) => ipcRenderer.invoke('stage-book-file', fileName, base64Data, mimeType),
-  getStagedFiles: () => window.stagedFiles || [],
-  clearStagedFiles: () => { window.stagedFiles = []; return ipcRenderer.invoke('clear-staged-files'); },
-  parseBook: (filePath) => ipcRenderer.invoke('parse-book', filePath),
-  search4pda: (query) => ipcRenderer.invoke('search-4pda', query),
-  parsePost: (url) => ipcRenderer.invoke('parse-post', url),
+  openForumWindow: bookData => ipcRenderer.invoke('open-forum-window', bookData),
+  publishToForum: bookData => ipcRenderer.invoke('publish-to-forum', bookData),
+  stageBookFile: (fileName, base64Data, mimeType) => androidBridge.stageBookFile(fileName, base64Data, mimeType),
+  getStagedFiles: () => stagedFiles.slice(),
+  clearStagedFiles: () => androidBridge.clearStagedFiles(),
+  parseBook: filePath => ipcRenderer.invoke('parse-book', filePath),
+  search4pda: query => ipcRenderer.invoke('search-4pda', query),
+  parsePost: url => ipcRenderer.invoke('parse-post', url),
+  parseForumPost: url => ipcRenderer.invoke('parse-post', url),
   getAuthStatus: () => ipcRenderer.invoke('get-auth-status'),
   logout4pda: () => ipcRenderer.invoke('logout-4pda'),
   downloadFile: (url, fileName) => ipcRenderer.invoke('download-file', url, fileName),
-  onLoginSuccess: (callback) => ipcRenderer.on('login-success', () => callback()),
-  onPublishProgress: (callback) => ipcRenderer.on('publish-progress', (event, message) => callback(message)),
-  onPublishError: (callback) => ipcRenderer.on('publish-error', (event, message) => callback(message)),
-  onTopicCreated: (callback) => ipcRenderer.on('topic-created', (event, url) => callback(url))
-});
+  nativeRequest: (url, method, body, headers, proxy) => nativeHttp(url, method, body, headers, proxy),
+  onLoginSuccess: callback => ipcRenderer.on('login-success', () => callback()),
+  onPublishProgress: callback => ipcRenderer.on('publish-progress', (event, message) => callback(message)),
+  onPublishError: callback => ipcRenderer.on('publish-error', (event, message) => callback(message)),
+  onTopicCreated: callback => ipcRenderer.on('topic-created', (event, url) => callback(url))
+};
 
-// Также добавляем api как алиас для electronAPI
-contextBridge.exposeInMainWorld('api', {
-  selectFiles: () => ipcRenderer.invoke('select-files'),
-  selectFolder: () => ipcRenderer.invoke('select-folder'),
-  saveFile: (defaultPath, content) => ipcRenderer.invoke('save-file', defaultPath, content),
-  loadTranslator: () => ipcRenderer.invoke('load-translator'),
-  loadParser: () => ipcRenderer.invoke('load-parser'),
-  openLoginWindow: () => ipcRenderer.invoke('open-login-window'),
-  openForumWindow: (bookData) => ipcRenderer.invoke('open-forum-window', bookData),
-  publishToForum: (bookData) => ipcRenderer.invoke('publish-to-forum', bookData),
-  stageBookFile: (fileName, base64Data, mimeType) => ipcRenderer.invoke('stage-book-file', fileName, base64Data, mimeType),
-  getStagedFiles: () => window.stagedFiles || [],
-  clearStagedFiles: () => { window.stagedFiles = []; return ipcRenderer.invoke('clear-staged-files'); },
-  parseBook: (filePath) => ipcRenderer.invoke('parse-book', filePath),
-  search4pda: (query) => ipcRenderer.invoke('search-4pda', query),
-  parsePost: (url) => ipcRenderer.invoke('parse-post', url),
-  getAuthStatus: () => ipcRenderer.invoke('get-auth-status'),
-  logout4pda: () => ipcRenderer.invoke('logout-4pda'),
-  downloadFile: (url, fileName) => ipcRenderer.invoke('download-file', url, fileName),
-  onLoginSuccess: (callback) => ipcRenderer.on('login-success', () => callback()),
-  onPublishProgress: (callback) => ipcRenderer.on('publish-progress', (event, message) => callback(message)),
-  onPublishError: (callback) => ipcRenderer.on('publish-error', (event, message) => callback(message)),
-  onTopicCreated: (callback) => ipcRenderer.on('topic-created', (event, url) => callback(url))
-});
+const searchBridge = {
+  getInitialQuery: () => ipcRenderer.sendSync('get-search-query'),
+  returnToParser: () => ipcRenderer.invoke('load-parser'),
+  searchOnSite: (siteId, query, domain) => ipcRenderer.invoke('search-books-on-site', siteId, query, domain),
+  stopSearch: () => ipcRenderer.invoke('stop-book-search'),
+  downloadFile: (url, label, fileName) => ipcRenderer.invoke('download-search-book', url, fileName),
+  openInBrowser: url => ipcRenderer.invoke('open-book-search-url', url),
+  openZlibAccess: domain => ipcRenderer.invoke('open-zlib-access', domain),
+  getDomains: () => ipcRenderer.sendSync('get-search-domains'),
+  setDomains: json => ipcRenderer.sendSync('set-search-domains', json)
+};
 
+contextBridge.exposeInMainWorld('AndroidBridge', androidBridge);
+contextBridge.exposeInMainWorld('Android', androidBridge);
+contextBridge.exposeInMainWorld('electronAPI', electronApi);
+contextBridge.exposeInMainWorld('api', electronApi);
+contextBridge.exposeInMainWorld('SearchBridge', searchBridge);

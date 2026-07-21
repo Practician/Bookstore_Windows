@@ -1,11 +1,67 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, session, shell } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const { BookSearchService, SEARCH_USER_AGENT } = require('./book-search');
 
 let backendProcess;
 let mainWindow;
 let forumWindow;
+let pendingSearchQuery = '';
+const bookSearch = new BookSearchService();
+let smokeTestStarted = false;
+const smokeTestEnabled = process.env.BOOKSTORE_SMOKE_TEST === '1' || process.argv.includes('--smoke-test');
+
+function getSearchSettingsPath() {
+  return path.join(app.getPath('userData'), 'book-search-settings.json');
+}
+
+function readSearchDomains() {
+  try {
+    const data = JSON.parse(fs.readFileSync(getSearchSettingsPath(), 'utf8'));
+    return JSON.stringify(data.domains || {});
+  } catch (_) {
+    return '{}';
+  }
+}
+
+function writeSearchDomains(domainsJson) {
+  let domains = {};
+  try { domains = JSON.parse(domainsJson || '{}'); } catch (_) {}
+  fs.mkdirSync(app.getPath('userData'), { recursive: true });
+  fs.writeFileSync(getSearchSettingsPath(), JSON.stringify({ domains }, null, 2), 'utf8');
+}
+
+function safeFileName(value, fallback = 'book') {
+  const cleaned = String(value || fallback).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').trim();
+  return cleaned || fallback;
+}
+
+function suggestedDownloadName(response, requestedName, sourceUrl) {
+  const disposition = response.headers.get('content-disposition') || '';
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const plain = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+  try {
+    if (encoded) return safeFileName(decodeURIComponent(encoded));
+  } catch (_) {}
+  if (plain) return safeFileName(plain);
+
+  const knownExtension = /\.(fb2|epub|pdf|zip|mobi|djvu|azw3|txt)$/i;
+  if (knownExtension.test(requestedName || '')) return safeFileName(requestedName);
+  const urlName = path.basename(new URL(sourceUrl).pathname);
+  if (knownExtension.test(urlName)) return safeFileName(urlName);
+
+  const extensionByType = {
+    'application/epub+zip': '.epub',
+    'application/pdf': '.pdf',
+    'application/zip': '.zip',
+    'application/x-fictionbook+xml': '.fb2',
+    'text/plain': '.txt'
+  };
+  const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const base = safeFileName(String(requestedName || 'book').replace(/\.[^.]+$/, ''), 'book');
+  return base + (extensionByType[type] || '.bin');
+}
 
 // Создаем контекстное меню для копирования/вставки
 app.on('browser-window-created', (event, window) => {
@@ -96,18 +152,69 @@ function createWindow() {
     title: 'Bookstore'
   });
 
-  mainWindow.loadFile('renderer/parser.html');
-
   // Отключаем кеш и DevTools только в режиме разработки
   if (!app.isPackaged) {
     mainWindow.webContents.session.clearCache();
-    mainWindow.webContents.openDevTools();
+    if (!smokeTestEnabled) mainWindow.webContents.openDevTools();
   }
 
   // Меню для переключения между парсером и переводчиком
   mainWindow.webContents.on('did-finish-load', () => {
     console.log('Window loaded successfully');
+    if (smokeTestEnabled && !smokeTestStarted) {
+      smokeTestStarted = true;
+      runRendererSmokeTest();
+    }
   });
+
+  mainWindow.loadFile('renderer/parser.html');
+}
+
+async function runRendererSmokeTest() {
+  const checks = {};
+  let report;
+  try {
+    checks.parser = await mainWindow.webContents.executeJavaScript(`(async () => {
+      const prepared = await window.prepareBookDownloads({
+        title: 'Smoke test', author: 'Bookstore', lang: 'ru', bodyText: 'Test paragraph'
+      }, 'both');
+      return {
+        bridge: typeof window.AndroidBridge?.openSearchTab === 'function',
+        downloadChoice: prepared.length === 2 && prepared.some(f => f.name.endsWith('.fb2.zip')) && prepared.some(f => f.name.endsWith('.epub.zip')),
+        searchButton: !!document.querySelector('[onclick*="openSearchTab"]')
+      };
+    })()`);
+
+    await mainWindow.loadFile('renderer/search.html');
+    checks.search = await mainWindow.webContents.executeJavaScript(`({
+      bridge: typeof window.SearchBridge?.searchOnSite === 'function',
+      input: !!document.getElementById('queryInput'),
+      sites: document.querySelectorAll('.site-card').length
+    })`);
+
+    await mainWindow.loadFile('renderer/translator.html');
+    checks.translator = await mainWindow.webContents.executeJavaScript(`({
+      bridge: typeof window.electronAPI?.nativeRequest === 'function',
+      translate: typeof window.translateWithEndpointFallback === 'function',
+      jszip: typeof window.JSZip === 'function',
+      pdf: typeof window.pdfjsLib === 'object'
+    })`);
+
+    const ok = Object.values(checks).every(group => Object.values(group).every(Boolean));
+    report = { ok, checks };
+    console.log('BOOKSTORE_SMOKE_TEST=' + JSON.stringify(report));
+    process.exitCode = ok ? 0 : 1;
+  } catch (error) {
+    report = { ok: false, checks, error: error.stack || error.message };
+    console.error('BOOKSTORE_SMOKE_TEST_ERROR=' + (error.stack || error.message));
+    process.exitCode = 1;
+  } finally {
+    const reportPath = process.env.BOOKSTORE_SMOKE_REPORT || path.join(app.getPath('temp'), 'bookstore-smoke-report.json');
+    try { fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf8'); } catch (_) {}
+    if (backendProcess) backendProcess.kill();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+    app.exit(process.exitCode || 0);
+  }
 }
 
 app.whenReady().then(() => {
@@ -232,6 +339,26 @@ ipcMain.handle('save-file', async (event, defaultPath, content) => {
   return null;
 });
 
+ipcMain.handle('save-base64-file', async (event, fileName, base64Data, mimeType) => {
+  try {
+    const safeName = safeFileName(fileName);
+    const extension = path.extname(safeName).replace(/^\./, '') || '*';
+    const result = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: path.join(app.getPath('downloads'), safeName),
+      filters: [
+        { name: mimeType || 'Файл книги', extensions: [extension] },
+        { name: 'Все файлы', extensions: ['*'] }
+      ]
+    });
+    if (result.canceled || !result.filePath) return null;
+    await fs.promises.writeFile(result.filePath, Buffer.from(String(base64Data || ''), 'base64'));
+    return result.filePath;
+  } catch (error) {
+    console.error('[save-base64-file]', error);
+    throw error;
+  }
+});
+
 ipcMain.handle('load-translator', async () => {
   mainWindow.loadFile('renderer/translator.html');
   return true;
@@ -239,6 +366,129 @@ ipcMain.handle('load-translator', async () => {
 
 ipcMain.handle('load-parser', async () => {
   mainWindow.loadFile('renderer/parser.html');
+  return true;
+});
+
+ipcMain.handle('load-search', async (event, initialQuery = '') => {
+  pendingSearchQuery = String(initialQuery || '');
+  await mainWindow.loadFile('renderer/search.html');
+  return true;
+});
+
+ipcMain.on('get-search-query', event => {
+  event.returnValue = pendingSearchQuery;
+  pendingSearchQuery = '';
+});
+
+ipcMain.on('get-search-domains', event => {
+  event.returnValue = readSearchDomains();
+});
+
+ipcMain.on('set-search-domains', (event, domainsJson) => {
+  try {
+    writeSearchDomains(domainsJson);
+    event.returnValue = true;
+  } catch (error) {
+    console.error('[set-search-domains]', error);
+    event.returnValue = false;
+  }
+});
+
+ipcMain.handle('search-books-on-site', async (event, siteId, query, domain) => {
+  try {
+    const results = await bookSearch.search(siteId, query, domain);
+    return { success: true, results };
+  } catch (error) {
+    console.error(`[book-search:${siteId}]`, error);
+    return { success: false, error: error.message || 'Ошибка поиска' };
+  }
+});
+
+ipcMain.handle('stop-book-search', async () => {
+  bookSearch.stopAll();
+  return true;
+});
+
+ipcMain.handle('open-book-search-url', async (event, url) => {
+  return bookSearch.openPage(url, mainWindow);
+});
+
+ipcMain.handle('open-zlib-access', async (event, domain) => {
+  return bookSearch.openZlibAccess(domain, mainWindow);
+});
+
+ipcMain.handle('download-search-book', async (event, url, fileName) => {
+  try {
+    const target = new URL(url);
+    if (!['http:', 'https:'].includes(target.protocol)) throw new Error('Недопустимая ссылка');
+    const response = await bookSearch.getSession().fetch(target.href, {
+      redirect: 'follow',
+      headers: {
+        'User-Agent': SEARCH_USER_AGENT,
+        'Accept': '*/*'
+      }
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('text/html')) {
+      bookSearch.openPage(response.url || target.href, mainWindow);
+      return { success: true, opened: true, fileName };
+    }
+
+    const safeName = suggestedDownloadName(response, fileName, response.url || target.href);
+    const result = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: path.join(app.getPath('downloads'), safeName),
+      filters: [{ name: 'Книга', extensions: [path.extname(safeName).replace(/^\./, '') || '*'] }]
+    });
+    if (result.canceled || !result.filePath) return { success: false, canceled: true };
+    const bytes = Buffer.from(await response.arrayBuffer());
+    await fs.promises.writeFile(result.filePath, bytes);
+    return { success: true, fileName: path.basename(result.filePath), filePath: result.filePath };
+  } catch (error) {
+    console.error('[download-search-book]', error);
+    return { success: false, error: error.message || 'Ошибка скачивания' };
+  }
+});
+
+ipcMain.handle('translator-http-request', async (event, request) => {
+  try {
+    const target = new URL(request.url);
+    if (!['http:', 'https:'].includes(target.protocol)) throw new Error('Недопустимый протокол');
+
+    const translatorSession = session.fromPartition('persist:translator');
+    const proxy = request.proxy || {};
+    if (proxy.type && proxy.host && Number(proxy.port)) {
+      const scheme = proxy.type === 'socks5' ? 'socks5' : 'http';
+      await translatorSession.setProxy({
+        proxyRules: `${scheme}://${proxy.host}:${Number(proxy.port)}`,
+        proxyBypassRules: '<-loopback>'
+      });
+    } else {
+      await translatorSession.setProxy({ mode: 'direct' });
+    }
+
+    const options = {
+      method: String(request.method || 'GET').toUpperCase(),
+      headers: request.headers || {},
+      redirect: 'follow'
+    };
+    if (request.body && options.method !== 'GET' && options.method !== 'HEAD') options.body = request.body;
+    const response = await translatorSession.fetch(target.href, options);
+    const text = await response.text();
+    return response.ok
+      ? { success: true, status: response.status, text }
+      : { success: false, status: response.status, error: `HTTP ${response.status}: ${text}` };
+  } catch (error) {
+    console.error('[translator-http-request]', error);
+    return { success: false, error: error.message || 'Сетевая ошибка' };
+  }
+});
+
+ipcMain.handle('open-external-url', async (event, url) => {
+  const target = new URL(url);
+  if (!['http:', 'https:'].includes(target.protocol)) throw new Error('Недопустимая ссылка');
+  await shell.openExternal(target.href);
   return true;
 });
 

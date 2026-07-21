@@ -87,12 +87,14 @@ function minifyHTML(filePath) {
 // Обработка файлов
 console.log('Starting obfuscation...');
 
-// Обфусцируем main.js и preload.js
+// Обфусцируем main.js, preload.js и модуль поиска
 obfuscateJS(path.join(BASE, 'main.js'));
+obfuscateJS(path.join(BASE, 'book-search.js'));
 obfuscateJS(path.join(BASE, 'preload.js'));
 
 // Минифицируем HTML файлы
 minifyHTML(path.join(BASE, 'renderer/parser.html'));
+minifyHTML(path.join(BASE, 'renderer/search.html'));
 minifyHTML(path.join(BASE, 'renderer/translator.html'));
 
 // Обфусцируем translator-functions.js если есть

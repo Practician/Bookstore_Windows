@@ -1,12 +1,12 @@
 {
   "name": "bookstore-windows",
-  "version": "1.0.31",
+  "version": "1.0.32",
   "description": "Bookstore - парсер и публикатор книг для 4PDA",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build": "electron-builder --dir",
-    "build:portable": "electron-builder --win nsis"
+    "build": "node ../prepare-jre.js && electron-builder --dir",
+    "build:portable": "node ../prepare-jre.js && electron-builder --win nsis"
   },
   "keywords": [
     "bookstore",
@@ -19,7 +19,7 @@
   "license": "MIT",
   "dependencies": {},
   "devDependencies": {
-    "electron": "^28.0.0",
+    "electron": "28.3.3",
     "electron-builder": "^24.0.0"
   },
   "build": {
@@ -29,7 +29,7 @@
       "target": [
         "nsis"
       ],
-      "icon": "dist/.icon-ico/icon.ico"
+      "icon": "renderer/assets/logo.png"
     },
     "nsis": {
       "oneClick": false,
@@ -37,18 +37,24 @@
       "allowElevation": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "artifactName": "Bookstore-Setup-${version}.exe",
-      "installerIcon": "dist/.icon-ico/icon.ico",
-      "uninstallerIcon": "dist/.icon-ico/icon.ico"
+      "artifactName": "Bookstore-Setup-${version}.exe"
     },
     "extraResources": [
       {
         "from": "../backend/build/libs/bookstore-backend-1.0.1.jar",
         "to": "bookstore-backend-1.0.1.jar"
+      },
+      {
+        "from": "../jre",
+        "to": "jre",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "files": [
       "main.js",
+      "book-search.js",
       "preload.js",
       "renderer/**/*"
     ]

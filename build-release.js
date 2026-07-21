@@ -8,10 +8,12 @@ const TEMP_DIR = 'temp-build';
 const SOURCE_DIR = 'electron';
 const OUTPUT_DIR = 'release-protected';
 const BACKEND_JAR = 'backend/build/libs/bookstore-backend-1.0.1.jar';
+const JRE_SOURCE = 'jre';
 
 console.log('🚀 Starting protected release build...\n');
 
 (async () => {
+require('./prepare-jre').ensureEmbeddedJre();
 // Очистка временных директорий
 if (fs.existsSync(TEMP_DIR)) fs.removeSync(TEMP_DIR);
 if (fs.existsSync(OUTPUT_DIR)) fs.removeSync(OUTPUT_DIR);
@@ -26,13 +28,14 @@ fs.mkdirSync(path.join(TEMP_DIR, 'renderer/assets'));
 
 // Копируем только нужные файлы
 fs.copySync(path.join(SOURCE_DIR, 'main.js'), path.join(TEMP_DIR, 'main.js'));
+fs.copySync(path.join(SOURCE_DIR, 'book-search.js'), path.join(TEMP_DIR, 'book-search.js'));
 fs.copySync(path.join(SOURCE_DIR, 'preload.js'), path.join(TEMP_DIR, 'preload.js'));
 fs.copySync(path.join(SOURCE_DIR, 'package.json'), path.join(TEMP_DIR, 'package.json'));
 fs.copySync(path.join(SOURCE_DIR, 'renderer'), path.join(TEMP_DIR, 'renderer'));
 
 // Обфускация JS
 console.log('🔒 Obfuscating JavaScript files...');
-const jsFiles = ['main.js', 'preload.js', 'renderer/translator-functions.js'];
+const jsFiles = ['main.js', 'book-search.js', 'preload.js', 'renderer/translator-functions.js'];
 
 jsFiles.forEach(file => {
   const filePath = path.join(TEMP_DIR, file);
@@ -56,7 +59,7 @@ jsFiles.forEach(file => {
 
 // Минификация HTML
 console.log('📦 Minifying HTML files...');
-const htmlFiles = ['renderer/parser.html', 'renderer/translator.html'];
+const htmlFiles = ['renderer/parser.html', 'renderer/search.html', 'renderer/translator.html'];
 
 htmlFiles.forEach(file => {
   const filePath = path.join(TEMP_DIR, file);
@@ -102,9 +105,9 @@ if (fs.existsSync(releaseDir)) {
   fs.copySync(BACKEND_JAR, path.join(resourcesDir, 'bookstore-backend-1.0.1.jar'));
   
   // Копируем JRE
-  if (fs.existsSync(path.join(releaseDir, 'jre'))) {
+  if (fs.existsSync(JRE_SOURCE)) {
     console.log('☕ Copying embedded JRE...');
-    fs.copySync(path.join(releaseDir, 'jre'), path.join(resourcesDir, 'jre'));
+    fs.copySync(JRE_SOURCE, path.join(resourcesDir, 'jre'));
   }
 }
 
