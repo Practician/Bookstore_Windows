@@ -14,7 +14,7 @@ buildscript {
 }
 
 group = "com.bookparser"
-version = "1.0.1"
+version = "1.0.32"
 
 repositories {
     mavenCentral()
@@ -69,7 +69,7 @@ tasks.register<proguard.gradle.ProGuardTask>("protectedJar") {
     outputs.upToDateWhen { false }
 
     val inputJar = tasks.jar.get().archiveFile.get().asFile
-    val outputJar = layout.buildDirectory.file("libs/bookstore-backend-1.0.1-protected.jar").get().asFile
+    val outputJar = layout.buildDirectory.file("libs/bookstore-backend-1.0.32-protected.jar").get().asFile
 
     injars(inputJar)
     outjars(outputJar)

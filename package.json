@@ -23,8 +23,8 @@
     ],
     "extraResources": [
       {
-        "from": "dist/Bookstore-Portable/resources/bookstore-backend-1.0.1.jar",
-        "to": "bookstore-backend-1.0.1.jar"
+        "from": "dist/Bookstore-Portable/resources/bookstore-backend-1.0.32.jar",
+        "to": "bookstore-backend-1.0.32.jar"
       }
     ],
     "win": {
