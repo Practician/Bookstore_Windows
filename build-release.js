@@ -7,7 +7,7 @@ const { minify } = require('html-minifier');
 const TEMP_DIR = 'temp-build';
 const SOURCE_DIR = 'electron';
 const OUTPUT_DIR = 'release-protected';
-const BACKEND_JAR = 'backend/build/libs/bookstore-backend-1.0.1.jar';
+const BACKEND_JAR = 'backend/build/libs/bookstore-backend-1.0.32.jar';
 const JRE_SOURCE = 'jre';
 
 console.log('🚀 Starting protected release build...\n');
@@ -83,7 +83,7 @@ await asar.createPackage(TEMP_DIR, asarPath);
 
 // Копируем backend JAR
 console.log('☕ Copying backend JAR...');
-fs.copySync(BACKEND_JAR, path.join(OUTPUT_DIR, 'bookstore-backend-1.0.1.jar'));
+fs.copySync(BACKEND_JAR, path.join(OUTPUT_DIR, 'bookstore-backend-1.0.32.jar'));
 
 // Копируем Electron runtime из release
 console.log('⚡ Copying Electron runtime...');
@@ -102,7 +102,7 @@ if (fs.existsSync(releaseDir)) {
   
   // Копируем app.asar и JAR
   fs.copySync(asarPath, path.join(resourcesDir, 'app.asar'));
-  fs.copySync(BACKEND_JAR, path.join(resourcesDir, 'bookstore-backend-1.0.1.jar'));
+  fs.copySync(BACKEND_JAR, path.join(resourcesDir, 'bookstore-backend-1.0.32.jar'));
   
   // Копируем JRE
   if (fs.existsSync(JRE_SOURCE)) {

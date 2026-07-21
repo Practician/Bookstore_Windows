@@ -1,6 +1,6 @@
 {
   "name": "bookstore-windows",
-  "version": "1.0.32",
+  "version": "1.0.35",
   "description": "Bookstore - парсер и публикатор книг для 4PDA",
   "main": "main.js",
   "scripts": {

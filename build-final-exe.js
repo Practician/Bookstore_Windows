@@ -10,7 +10,7 @@ process.env.WIN_CODESIGN_DIR = "C:\\Users\\Admistrator\\AppData\\Local\\electron
 
 const BUILD_DIR = 'build-temp-exe';
 const SOURCE_DIR = 'electron';
-const BACKEND_JAR = 'backend/build/libs/bookstore-backend-1.0.1.jar';
+const BACKEND_JAR = 'backend/build/libs/bookstore-backend-1.0.32.jar';
 const JRE_SOURCE = 'jre';
 
 console.log('🚀 Starting final EXE build process...\n');
@@ -109,7 +109,7 @@ async function build() {
     
     // Copy JAR and JRE into BUILD_DIR so electron-builder handles them safely
     console.log('📦 Copying JAR and JRE to build directory...');
-    fs.copySync(BACKEND_JAR, path.join(BUILD_DIR, 'bookstore-backend-1.0.1.jar'));
+    fs.copySync(BACKEND_JAR, path.join(BUILD_DIR, 'bookstore-backend-1.0.32.jar'));
     if (fs.existsSync(JRE_SOURCE)) {
       fs.copySync(JRE_SOURCE, path.join(BUILD_DIR, 'jre'));
     } else {
@@ -123,8 +123,8 @@ async function build() {
       asar: true,
       extraResources: [
         {
-          from: 'bookstore-backend-1.0.1.jar',
-          to: 'bookstore-backend-1.0.1.jar'
+          from: 'bookstore-backend-1.0.32.jar',
+          to: 'bookstore-backend-1.0.32.jar'
         },
         {
           from: 'jre',
