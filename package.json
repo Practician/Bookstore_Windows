@@ -1,6 +1,6 @@
 {
   "name": "bookstore",
-  "version": "1.0.36",
+  "version": "1.0.37",
   "description": "Bookstore Desktop Application",
   "main": "dist/Bookstore-Portable/resources/app/main.js",
   "scripts": {
@@ -43,6 +43,7 @@
     "@electron/asar": "^4.2.0",
     "electron": "^28.3.3",
     "electron-builder": "^24.13.3",
+    "fs-extra": "^11.4.0",
     "html-minifier": "^4.0.0",
     "javascript-obfuscator": "^4.2.2"
   },

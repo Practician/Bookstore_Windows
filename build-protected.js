@@ -8,7 +8,7 @@ const ROOT = __dirname;
 const TEMP = path.join(ROOT, 'build-protected-temp');
 const OUTPUT = path.join(ROOT, 'release-protected');
 const ELECTRON_SOURCE = path.join(ROOT, 'electron');
-const PROTECTED_JAR = path.join(ROOT, 'backend', 'build', 'libs', 'bookstore-backend-1.0.1-protected.jar');
+const PROTECTED_JAR = path.join(ROOT, 'backend', 'build', 'libs', 'bookstore-backend-1.0.32-protected.jar');
 
 function obfuscate(code, strong = true) {
   return JavaScriptObfuscator.obfuscate(code, {
