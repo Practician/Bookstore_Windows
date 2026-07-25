@@ -2215,15 +2215,25 @@
         }
 
 
-        function copyBB() {
+        async function copyBB() {
             const bb = document.getElementById('bbArea').value;
             if (!bb) { status('❌ BB-код пуст', 'err'); return; }
-            if (window.AndroidBridge) {
-                AndroidBridge.copyToClipboard(bb);
-            } else {
-                navigator.clipboard?.writeText(bb).then(() => status('✅ Скопировано!', 'ok'));
+            try {
+                if (window.AndroidBridge && window.AndroidBridge.copyToClipboard) {
+                    const result = await AndroidBridge.copyToClipboard(bb);
+                    if (result && result.success === false) throw new Error(result.error || 'IPC copy failed');
+                } else if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(bb);
+                } else {
+                    // Фолбэк для окружений без Clipboard API
+                    const ta = document.getElementById('bbArea');
+                    ta.select();
+                    document.execCommand('copy');
+                }
+                status('✅ BB-код скопирован!', 'ok');
+            } catch (e) {
+                status('❌ Не удалось скопировать: ' + e.message, 'err');
             }
-            status('✅ BB-код скопирован!', 'ok');
         }
 
         window.onBookPublished = function (url) {

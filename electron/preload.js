@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, clipboard } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 let stagedFiles = [];
 
@@ -62,7 +62,7 @@ const androidBridge = {
     }
   },
 
-  copyToClipboard: text => clipboard.writeText(String(text || '')),
+  copyToClipboard: text => ipcRenderer.invoke('copy-to-clipboard', text),
 
   stageBookFile: (fileName, base64Data, mimeType) => {
     stagedFiles.push({ fileName, base64Data, mimeType });
