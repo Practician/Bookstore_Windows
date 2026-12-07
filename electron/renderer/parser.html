@@ -19,6 +19,8 @@
             --primary: #8b5cf6;
             --primary-dark: #6d28d9;
             --primary-glow: rgba(139, 92, 246, 0.4);
+            --primary-gradient: linear-gradient(135deg, #8b5cf6, #d946ef);
+            --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.2);
             --accent: #f43f5e;
             --bg: #0f172a;
             --bg-dots: radial-gradient(#1e293b 1px, transparent 1px);
@@ -663,6 +665,7 @@
         .spill.ok { display: block; background: rgba(16, 185, 129, 0.15); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.3); }
         .spill.err { display: block; background: rgba(239, 68, 68, 0.15); color: #fca5a5; border: 1px solid rgba(239,68,68,0.3); }
         .spill.inf { display: block; background: rgba(59, 130, 246, 0.15); color: #93c5fd; border: 1px solid rgba(59,130,246,0.3); }
+        .spill.warn { display: block; background: rgba(245, 158, 11, 0.15); color: #fcd34d; border: 1px solid rgba(245,158,11,0.3); }
     </style>
 
     <script>
@@ -932,12 +935,28 @@
         function status(msg, type) {
             const el = document.getElementById('status');
             if (el) {
+                const cls = ['ok', 'err', 'inf', 'warn'].includes(type) ? type : 'inf';
                 el.textContent = msg;
-                el.className = `status show ${type || 'inf'}`;
+                el.className = `spill ${cls}`;
                 clearTimeout(el._t);
-                el._t = setTimeout(() => el.classList.remove('show'), 3500);
+                el._t = setTimeout(() => { el.className = 'spill'; }, 4000);
             }
             actionLog(msg, type);
+        }
+
+        function decodeZipName(bytes) {
+            try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch (_) {}
+            try { return new TextDecoder('cp866').decode(bytes); } catch (_) {}
+            try { return new TextDecoder('windows-1251').decode(bytes); } catch (_) {}
+            return new TextDecoder().decode(bytes);
+        }
+
+        function coverExtension(mime) {
+            const m = String(mime || '').toLowerCase();
+            if (m.includes('png')) return 'png';
+            if (m.includes('webp')) return 'webp';
+            if (m.includes('gif')) return 'gif';
+            return 'jpg';
         }
 
         //  STATE
@@ -1390,11 +1409,18 @@
             }
         };
 
-        function doLogout() {
-            if (window.AndroidBridge && AndroidBridge.logoutFromForum) {
-                AndroidBridge.logoutFromForum();
-            } else {
+        async function doLogout() {
+            try {
+                if (window.AndroidBridge && AndroidBridge.logoutFromForum) {
+                    await AndroidBridge.logoutFromForum();
+                } else if (window.electronAPI && electronAPI.logout4pda) {
+                    await electronAPI.logout4pda();
+                }
+            } catch (e) {
+                console.error('Logout error:', e);
+            } finally {
                 window.onAuthStateChanged(false, '');
+                status('👋 Вы вышли из аккаунта 4PDA', 'inf');
             }
         }
 
@@ -1492,7 +1518,7 @@
                 offset += b.byteLength;
             }
 
-            const zip = await JSZip.loadAsync(combined, { decodeFileName: function(bytes) { try { return new TextDecoder('cp866').decode(bytes); } catch(e) { return new TextDecoder('windows-1251').decode(bytes); } } });
+            const zip = await JSZip.loadAsync(combined, { decodeFileName: decodeZipName });
             const found = await parseFB2Zip(zip, 0);
             if (!found) throw new Error('Книги не найдены в многотомном архиве');
         }
@@ -1509,7 +1535,7 @@
                     addBook();
                 } else if (lo.endsWith('.epub')) {
                     const originalBuffer = await file.arrayBuffer();
-                    const zip = await JSZip.loadAsync(originalBuffer.slice(0), { decodeFileName: function(bytes) { try { return new TextDecoder('cp866').decode(bytes); } catch(e) { return new TextDecoder('windows-1251').decode(bytes); } } });
+                    const zip = await JSZip.loadAsync(originalBuffer.slice(0), { decodeFileName: decodeZipName });
                     await parseEPUB(zip);
                     currentBook.originalBuffer = originalBuffer;
                     currentBook.originalExtension = 'epub';
@@ -1517,7 +1543,7 @@
                     addBook();
                 } else if (lo.endsWith('.zip')) {
                     console.log('[processFile] ZIP file detected, loading with JSZip...');
-                    const zip = await JSZip.loadAsync(file, { decodeFileName: function(bytes) { try { return new TextDecoder('cp866').decode(bytes); } catch(e) { return new TextDecoder('windows-1251').decode(bytes); } } });
+                    const zip = await JSZip.loadAsync(file, { decodeFileName: decodeZipName });
                     console.log('[processFile] ZIP loaded, files inside:', Object.keys(zip.files));
                     const found = await parseFB2Zip(zip, 0);
                     console.log('[processFile] parseFB2Zip returned:', found);
@@ -1544,6 +1570,7 @@
                 } else {
                     status(`❌ Ошибка разбора файла ${file.name}: ${err.message}`, 'err');
                 }
+                throw err;
             }
         }
 
@@ -1757,7 +1784,7 @@
                 } else if (lo.endsWith('.zip')) {
                     console.log(`[parseFB2Zip] Found nested ZIP: ${name}`);
                     try {
-                        const nested = await JSZip.loadAsync(await entry.async('arraybuffer'), { decodeFileName: function(bytes) { try { return new TextDecoder('cp866').decode(bytes); } catch(e) { return new TextDecoder('windows-1251').decode(bytes); } } });
+                        const nested = await JSZip.loadAsync(await entry.async('arraybuffer'), { decodeFileName: decodeZipName });
                         if (await parseFB2Zip(nested, depth + 1)) found = true;
                     } catch (e) {
                         console.error(`[parseFB2Zip] Error loading nested zip ${name}:`, e.message);
@@ -1905,26 +1932,34 @@
         //  UI UPDATES
         // ════════════════════════════════════════════════
 
-        function downloadCover() {
+        async function downloadCover() {
             if (!currentBook || !currentBook.cover || !currentBook.cover.data) {
                 status('❌ Обложка не найдена', 'err');
                 return;
             }
             const b = currentBook;
-            const numPrefix = b.seriesNum ? b.seriesNum + '_' : '';
-            const name = numPrefix + transliterate(`${b.author} - ${b.title}`).replace(/\s+/g, '_') + '.jpg';
+            const selectedIdx = books.findIndex(item => item.title === b.title && item.author === b.author && item.filename === b.filename);
+            const num = parseInt(b.seriesNum, 10) || (selectedIdx >= 0 ? selectedIdx + 1 : 1);
+            const ext = coverExtension(b.cover.mime);
+            const name = `${num}.${ext}`;
 
             if (window.AndroidBridge && AndroidBridge.saveFile) {
                 try {
-                    AndroidBridge.saveFile(b.cover.data, name, 'image/jpeg');
-                    status('✅ Обложка сохранена: ' + name, 'ok');
-                } catch (e) { }
+                    const res = await AndroidBridge.saveFile(b.cover.data, name, b.cover.mime || 'image/jpeg');
+                    if (res && res.success === false) {
+                        status('❌ Ошибка сохранения обложки: ' + (res.error || 'неизвестная ошибка'), 'err');
+                    } else {
+                        status('✅ Обложка сохранена в Загрузки: ' + (res?.fileName || name), 'ok');
+                    }
+                } catch (e) {
+                    status('❌ Ошибка сохранения обложки: ' + e.message, 'err');
+                }
             } else {
                 const link = document.createElement('a');
                 link.href = `data:${b.cover.mime || 'image/jpeg'};base64,${b.cover.data}`;
                 link.download = name;
                 link.click();
-                status('✅ Скачивание начато', 'ok');
+                status('✅ Скачивание начато: ' + name, 'ok');
             }
         }
 
@@ -2109,15 +2144,10 @@
         //  PARSING FORUM POST (LINK GRABBER)
         // ════════════════════════════════════════════════
 
-        window.parsePostUrl = function() {
+        window.parsePostUrl = async function() {
             const urlInput = document.getElementById('postUrlInput');
             const url = urlInput ? urlInput.value.trim() : '';
             if (!url) { status('❌ Введите ссылку на пост 4PDA', 'err'); return; }
-
-            // FIX: resetAll() removed intentionally.
-            // Previously calling resetAll() before parsing a second link wiped out all
-            // already-loaded books, resulting in total=0 / unique=0 in regenerateBB.
-            // Books are now merged and deduplicated inside addBook() instead.
 
             if (!url.includes('4pda')) {
                 status('❌ Ссылка должна быть на пост 4PDA', 'err');
@@ -2127,15 +2157,28 @@
             if (loader) loader.style.display = 'inline-block';
             status('⏳ Загружаю пост…', 'inf');
 
-            // Поддержка Android и Electron
-            if (window.AndroidBridge && AndroidBridge.parseForumPost) {
-                AndroidBridge.parseForumPost(url);
-            } else if (window.api && window.api.parseForumPost) {
-                // Используем Electron API
-                window.api.parseForumPost(url);
-            } else {
-                if (loader) loader.style.display = 'none';
-                status('❌ Функция недоступна в браузере (только в приложении)', 'err');
+            try {
+                let res = null;
+                if (window.AndroidBridge && AndroidBridge.parseForumPost) {
+                    res = await AndroidBridge.parseForumPost(url);
+                } else if (window.api && window.api.parseForumPost) {
+                    res = await window.api.parseForumPost(url);
+                } else {
+                    if (loader) loader.style.display = 'none';
+                    status('❌ Функция недоступна в браузере (только в приложении)', 'err');
+                    return;
+                }
+
+                // В Electron метод возвращает Promise с результатом; в Android-коллбэке возвращает undefined
+                if (res !== undefined && res !== null) {
+                    if (res.success) {
+                        window.onPostParsed(res);
+                    } else {
+                        window.onPostParseError(res.error || 'Не удалось разобрать пост');
+                    }
+                }
+            } catch (e) {
+                window.onPostParseError(e.message || String(e));
             }
         }
 
@@ -2310,6 +2353,7 @@
 
                 bookData.author = author;
                 bookData.authorInfo = author;
+                bookData.seriesName = seriesName || '';
 
                 if (books.length === 1) {
                     const b = books[0];
@@ -2317,11 +2361,11 @@
                         const fullTitle = `${b.title}. ${seriesName}${b.seriesNum ? ' ' + b.seriesNum : ''}`;
                         bookData.title = fullTitle;
                         topicTitle = `${author} - ${fullTitle}`;
-                        bookData.series = "";
+                        bookData.seriesBooks = "";
                     } else {
                         bookData.title = b.title || 'Без названия';
                         topicTitle = `${author} - ${bookData.title}`;
-                        bookData.series = "";
+                        bookData.seriesBooks = "";
                     }
                 } else {
                     if (seriesName) {
@@ -2329,11 +2373,11 @@
                         const range = nums.length > 1 ? ` ${nums[0]}-${nums[nums.length - 1]}` : (nums.length === 1 ? ` ${nums[0]}` : '');
                         bookData.title = `${seriesName}${range}`;
                         topicTitle = `${author} - ${seriesName}${range}`;
-                        bookData.series = books.map(b => b.title || 'Без названия').join('\n');
+                        bookData.seriesBooks = books.map(b => b.title || 'Без названия').join('\n');
                     } else {
                         bookData.title = b0.title || 'Без названия';
                         topicTitle = `${author} - ${bookData.title}`;
-                        bookData.series = "";
+                        bookData.seriesBooks = "";
                     }
                 }
 
@@ -2386,19 +2430,26 @@
                 }
                 bookData.originalPostUrl = b0.originalPostUrl || currentBook?.originalPostUrl || '';
 
+                if (window.AndroidBridge && AndroidBridge.clearStagedFiles) {
+                    await AndroidBridge.clearStagedFiles();
+                }
+
                 for (const b of books) {
                     try {
-                        const fb2Content = b.originalFB2 || generateFB2(b);
-                        const zip = new JSZip();
-                        // Always generate base name according to the new format
+                        const ext = originalExtension(b);
                         const baseName = makeFilename(b);
-                        zip.file(baseName + '.fb2', fb2Content);
-                        const zipBase64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
-                        const fileName = baseName + '.fb2.zip';
+                        let zipBase64, fileName;
+                        if ((ext === 'epub' || ext === 'pdf') && b.originalBuffer) {
+                            zipBase64 = await packageFileBase64(`${baseName}.${ext}`, new Uint8Array(b.originalBuffer));
+                            fileName = `${baseName}.${ext}.zip`;
+                        } else {
+                            const fb2Content = b.originalFB2 || generateFB2(b);
+                            zipBase64 = await packageFileBase64(`${baseName}.fb2`, fb2Content);
+                            fileName = `${baseName}.fb2.zip`;
+                        }
 
                         if (window.AndroidBridge && AndroidBridge.stageBookFile) {
-                            AndroidBridge.stageBookFile(fileName, zipBase64, 'application/octet-stream');
-                            await new Promise(r => setTimeout(r, 500));
+                            await AndroidBridge.stageBookFile(fileName, zipBase64, 'application/zip');
                         }
                     } catch (err) {
                         console.error('Ошибка упаковки отдельной книги:', err);
@@ -2416,8 +2467,8 @@
                     authors: bookData.authors ? bookData.authors.split(',').map(a => a.trim()) : [bookData.author],
                     genres: bookData.genre ? bookData.genre.split(',').map(g => g.trim()) : [],
                     annotation: bookData.annotation || '',
-                    series: bookData.series || null,
-                    seriesBooks: bookData.series || null,
+                    series: bookData.seriesName || null,
+                    seriesBooks: bookData.seriesBooks || null,
                     downloads: bookData.downloads || 0,
                     originalPostUrl: bookData.originalPostUrl || '',
                     uploader: bookData.uploader || '',
@@ -2739,7 +2790,10 @@
 
         async function savePreparedFile(file) {
             if (window.AndroidBridge && AndroidBridge.saveFile) {
-                await AndroidBridge.saveFile(file.base64, file.name, 'application/zip');
+                const res = await AndroidBridge.saveFile(file.base64, file.name, 'application/zip');
+                if (res && res.success === false) {
+                    throw new Error(res.error || 'Не удалось сохранить файл');
+                }
             } else {
                 const link = document.createElement('a');
                 link.href = 'data:application/zip;base64,' + file.base64;
@@ -2755,7 +2809,7 @@
             try {
                 const files = await prepareBookDownloads(book, mode);
                 for (const file of files) await savePreparedFile(file);
-                if (!quiet) status('✅ Подготовлено файлов: ' + files.length, 'ok');
+                if (!quiet) status('✅ Сохранено в Загрузки: ' + files.length, 'ok');
                 return files.length;
             } catch (e) {
                 console.error('Download error for ' + book.title + ': ' + e);
@@ -2773,42 +2827,41 @@
                 try { saved += await downloadSingleBook(i, mode, true); }
                 catch (_) { failed++; }
             }
-            if (failed) status(`⚠️ Сохранено файлов: ${saved}, ошибок: ${failed}`, 'warn');
-            else status(`✅ Сохранено файлов: ${saved}`, 'ok');
+            if (failed) status(`⚠️ Сохранено в Загрузки: ${saved}, ошибок: ${failed}`, 'warn');
+            else status(`✅ Сохранено в Загрузки: ${saved}`, 'ok');
         }
 
         async function downloadAllCovers() {
             const withCovers = books.filter(b => b.cover && b.cover.data);
             if (!withCovers.length) { status('❌ Нет обложек для скачивания', 'err'); return; }
-            status('⏳ Подготовка архива обложек…', 'inf');
-            try {
-                const zip = new JSZip();
-                withCovers.forEach((b, idx) => {
-                    const numPrefix = b.seriesNum || (idx + 1);
-                    const authorPart = transliterate((b.author || '').split(/[\s,]+/)[0] || 'author');
-                    const fileName = `${numPrefix}_${authorPart}.jpg`;
-                    const byteChars = atob(b.cover.data);
-                    const byteArr = new Uint8Array(byteChars.length);
-                    for (let i = 0; i < byteChars.length; i++) byteArr[i] = byteChars.charCodeAt(i);
-                    zip.file(fileName, byteArr);
-                });
-                const base64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
-                const authorSlug = transliterate((books[0]?.author || '').split(/[\s,]+/)[0] || 'covers');
-                const seriesSlug = books[0]?.series ? '_' + transliterate(books[0].series).substring(0, 30) : '';
-                const zipName = `${authorSlug}${seriesSlug}_covers.zip`;
-                if (window.AndroidBridge && AndroidBridge.saveFile) {
-                    AndroidBridge.saveFile(base64, zipName, 'application/zip');
-                    status('✅ Архив обложек сохранён: ' + zipName, 'ok');
-                } else {
-                    const link = document.createElement('a');
-                    link.href = 'data:application/zip;base64,' + base64;
-                    link.download = zipName;
-                    link.click();
-                    status('✅ Архив обложек скачивается', 'ok');
+            status(`⏳ Сохранение обложек (${withCovers.length})…`, 'inf');
+            let saved = 0, failed = 0;
+            const usedNums = new Set();
+            for (let idx = 0; idx < withCovers.length; idx++) {
+                const b = withCovers[idx];
+                let num = parseInt(b.seriesNum, 10) || (idx + 1);
+                while (usedNums.has(num)) num++;
+                usedNums.add(num);
+                const ext = coverExtension(b.cover.mime);
+                const fileName = `${num}.${ext}`;
+                try {
+                    if (window.AndroidBridge && AndroidBridge.saveFile) {
+                        const res = await AndroidBridge.saveFile(b.cover.data, fileName, b.cover.mime || 'image/jpeg');
+                        if (res && res.success === false) throw new Error(res.error || 'Ошибка записи');
+                    } else {
+                        const link = document.createElement('a');
+                        link.href = `data:${b.cover.mime || 'image/jpeg'};base64,${b.cover.data}`;
+                        link.download = fileName;
+                        link.click();
+                    }
+                    saved++;
+                } catch (e) {
+                    console.error('Ошибка сохранения обложки ' + fileName + ':', e);
+                    failed++;
                 }
-            } catch(e) {
-                status('❌ Ошибка архивирования обложек: ' + e.message, 'err');
             }
+            if (failed) status(`⚠️ Обложек сохранено: ${saved}, ошибок: ${failed}`, 'warn');
+            else status(`✅ Обложки сохранены в Загрузки (${saved} шт.)`, 'ok');
         }
 
         // ════════════════════════════════════════════════
@@ -3012,7 +3065,12 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
                     return;
                 }
 
-                if (!currentBook) return;
+                if (!currentBook) {
+                    const direct = rawResults.map(r => ({ ...r, score: r.score || 0 }));
+                    renderSearchResults(direct);
+                    status('✅ Найдено тем: ' + direct.length, 'ok');
+                    return;
+                }
 
                 const authorTokens = buildAuthorTokens(currentBook.author);
                 const titleTokens = tokenize(currentBook.title);
@@ -3031,8 +3089,9 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
                     .filter(r => r.score > 0)
                     .sort((a, b) => b.score - a.score);
 
-                renderSearchResults(scored);
-                status('✅ Найдено тем: ' + scored.length, 'ok');
+                const finalList = scored.length > 0 ? scored : rawResults.map(r => ({ ...r, score: 0 }));
+                renderSearchResults(finalList);
+                status('✅ Найдено тем: ' + finalList.length, 'ok');
             } catch (e) {
                 console.error('Search finish error: ' + e);
             }
@@ -3046,20 +3105,48 @@ ${annotXML}${seqXML}${coverXML}<lang>${x(d.lang || 'ru')}</lang>
             if (results.length > 0) {
                 section.classList.add('show');
                 setTimeout(() => section.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
-                results.slice(0, 5).forEach(r => {
+                results.slice(0, 10).forEach(r => {
                     const card = document.createElement('div');
                     card.className = 'search-result-card';
-                    card.innerHTML = `
-                        <div class="search-result-info">
-                            <div class="search-result-title">${esc(r.title)}</div>
-                            <div class="search-result-score">Совпадение: ${r.score}</div>
-                            <div class="search-result-url" style="font-size: 11px; color: var(--sub); margin-top: 4px; word-break: break-all; user-select: all;">${esc(r.url)}</div>
-                        </div>
-                        <div style="display: flex; gap: 8px; align-items: center;">
-                            <button onclick="if(window.AndroidBridge && window.AndroidBridge.copyToClipboard) { window.AndroidBridge.copyToClipboard('${esc(r.url)}'); } else { navigator.clipboard?.writeText('${esc(r.url)}'); } status('✅ Ссылка скопирована', 'ok');" class="search-result-btn" title="Копировать ссылку">📋</button>
-                            <a href="javascript:void(0)" onclick="openForumTopic('${esc(r.url)}')" class="search-result-btn">Открыть</a>
-                        </div>
+
+                    const info = document.createElement('div');
+                    info.className = 'search-result-info';
+                    info.innerHTML = `
+                        <div class="search-result-title">${esc(r.title)}</div>
+                        ${r.score > 0 ? `<div class="search-result-score">Совпадение: ${r.score}</div>` : ''}
+                        <div class="search-result-url" style="font-size: 11px; color: var(--sub); margin-top: 4px; word-break: break-all; user-select: all;">${esc(r.url)}</div>
                     `;
+
+                    const actions = document.createElement('div');
+                    actions.style.cssText = 'display: flex; gap: 8px; align-items: center;';
+
+                    const copyBtn = document.createElement('button');
+                    copyBtn.type = 'button';
+                    copyBtn.className = 'search-result-btn';
+                    copyBtn.title = 'Копировать ссылку';
+                    copyBtn.textContent = '📋';
+                    copyBtn.addEventListener('click', () => {
+                        if (window.AndroidBridge && window.AndroidBridge.copyToClipboard) {
+                            window.AndroidBridge.copyToClipboard(r.url);
+                        } else {
+                            navigator.clipboard?.writeText(r.url);
+                        }
+                        status('✅ Ссылка скопирована', 'ok');
+                    });
+
+                    const openLink = document.createElement('a');
+                    openLink.href = 'javascript:void(0)';
+                    openLink.className = 'search-result-btn';
+                    openLink.textContent = 'Открыть';
+                    openLink.addEventListener('click', (e) => {
+                        e.preventDefault();
+                        openForumTopic(r.url);
+                    });
+
+                    actions.appendChild(copyBtn);
+                    actions.appendChild(openLink);
+                    card.appendChild(info);
+                    card.appendChild(actions);
                     container.appendChild(card);
                 });
             } else {

@@ -458,9 +458,10 @@ const DEFAULT_DOMAINS = {
 
 let domains   = { ...DEFAULT_DOMAINS };
 let selected  = new Set(['flibusta','annas','zlib','librain']);
-let allResults = [];    // { title, author, source, formats: [{label, url, size}], pageUrl }
+let allResults = [];    // { title, author, source, formats: [{label, url, size}], pageUrl, formatBadge }
 let pendingSites = 0;   // sites still loading
 let searchQuery = '';
+let currentSearchId = 0;
 
 // ════════════════════════════════════════
 //  INIT
@@ -511,6 +512,8 @@ function startSearch() {
   if (selected.size === 0) { showStatus('Выберите хотя бы один сайт', 'error'); return; }
 
   searchQuery = q;
+  currentSearchId++;
+  const searchId = currentSearchId;
   allResults = [];
   pendingSites = selected.size;
 
@@ -542,18 +545,25 @@ function startSearch() {
     if (window.SearchBridge && SearchBridge.searchOnSite) {
       Promise.resolve(SearchBridge.searchOnSite(siteId, q, getDomain(siteId)))
         .then(response => {
-          if (response && response.success) onSiteResults(siteId, response.results || []);
-          else onSiteError(siteId, response?.error || 'Источник недоступен');
+          if (searchId !== currentSearchId) return;
+          if (response && response.success) onSiteResults(siteId, response.results || [], searchId);
+          else onSiteError(siteId, response?.error || 'Источник недоступен', searchId);
         })
-        .catch(error => onSiteError(siteId, error?.message || String(error)));
+        .catch(error => {
+          if (searchId !== currentSearchId) return;
+          onSiteError(siteId, error?.message || String(error), searchId);
+        });
     } else {
       // Fallback for desktop testing
-      setTimeout(() => onSiteResults(siteId, '[]'), 800 + Math.random()*500);
+      setTimeout(() => {
+        if (searchId === currentSearchId) onSiteResults(siteId, '[]', searchId);
+      }, 800 + Math.random()*500);
     }
   });
 }
 
 function stopSearch() {
+  currentSearchId++;
   if (window.SearchBridge && SearchBridge.stopSearch) {
     SearchBridge.stopSearch();
   }
@@ -563,10 +573,10 @@ function stopSearch() {
     const pstat = document.getElementById('pstat-' + siteId);
     if (pstat && pstat.className.includes('loading')) {
       pstat.textContent = 'Остановлено'; pstat.className = 'progress-status error';
-      pendingSites--;
     }
   });
-  renderResults();
+  pendingSites = 0;
+  renderResults(true);
 }
 
 function getDomain(siteId) {
@@ -592,15 +602,14 @@ function setSearchBtnLoading(on) {
 //  CALLBACKS FROM ANDROID
 // ════════════════════════════════════════
 
-// Called by Kotlin when results for one site are ready
-window.onSiteResults = function(siteId, jsonStr) {
-  console.error('[SR] onSiteResults ' + siteId + ': ' + (typeof jsonStr === 'string' ? jsonStr.slice(0, 200) : JSON.stringify(jsonStr).slice(0, 200)));
+window.onSiteResults = function(siteId, jsonStr, searchId) {
+  if (searchId !== undefined && searchId !== currentSearchId) return;
   try {
     const results = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
     const pstat = document.getElementById('pstat-' + siteId);
 
     if (!results || results.length === 0) {
-      if (pstat) { pstat.textContent = 'Пусто (парсинг OK)'; pstat.className = 'progress-status empty'; }
+      if (pstat) { pstat.textContent = 'Пусто'; pstat.className = 'progress-status empty'; }
     } else {
       if (pstat) { pstat.textContent = '✓ ' + results.length; pstat.className = 'progress-status done'; }
       results.forEach(r => { r.source = siteId; allResults.push(r); });
@@ -611,15 +620,19 @@ window.onSiteResults = function(siteId, jsonStr) {
     if (pstat) { pstat.textContent = 'Ошибка парсинга'; pstat.className = 'progress-status error'; }
   }
 
-  pendingSites--;
-  if (pendingSites <= 0) {
+  pendingSites = Math.max(0, pendingSites - 1);
+  const finished = pendingSites <= 0;
+  if (finished) {
     setSearchBtnLoading(false);
     document.getElementById('btnStopSearch').style.display = 'none';
-    renderResults();
+  }
+  if (allResults.length > 0 || finished) {
+    renderResults(finished);
   }
 };
 
-window.onSiteError = function(siteId, msg) {
+window.onSiteError = function(siteId, msg, searchId) {
+  if (searchId !== undefined && searchId !== currentSearchId) return;
   console.error('[SR] onSiteError ' + siteId + ': ' + msg);
   const pstat = document.getElementById('pstat-' + siteId);
   if (pstat && siteId === 'zlib') {
@@ -639,11 +652,12 @@ window.onSiteError = function(siteId, msg) {
     pstat.textContent = 'Ошибка: ' + (msg || 'недоступен');
     pstat.className = 'progress-status error';
   }
-  pendingSites--;
-  if (pendingSites <= 0) {
+  pendingSites = Math.max(0, pendingSites - 1);
+  const finished = pendingSites <= 0;
+  if (finished) {
     setSearchBtnLoading(false);
     document.getElementById('btnStopSearch').style.display = 'none';
-    renderResults();
+    renderResults(true);
   }
 };
 
@@ -652,7 +666,7 @@ window.onDownloadStarted = function(fileName) {
   showToast('⬇️ Скачивание: ' + fileName);
 };
 window.onDownloadDone = function(fileName) {
-  showToast('✅ Сохранено: ' + fileName);
+  showToast('✅ Сохранено в Загрузки: ' + fileName);
 };
 window.onDownloadError = function(msg) {
   showToast('❌ Ошибка: ' + msg);
@@ -661,19 +675,25 @@ window.onDownloadError = function(msg) {
 // ════════════════════════════════════════
 //  RENDER RESULTS
 // ════════════════════════════════════════
-function renderResults() {
+function renderResults(isFinal = true) {
   const container = document.getElementById('resultsContainer');
   const section   = document.getElementById('resultsSection');
   const badge     = document.getElementById('resultsBadge');
   container.innerHTML = '';
 
   if (allResults.length === 0) {
-    showStatus('🔍 Книга не найдена ни на одном из выбранных сайтов', 'error');
+    if (isFinal) {
+      showStatus('🔍 Книга не найдена ни на одном из выбранных сайтов', 'error');
+    }
     section.classList.remove('show');
     return;
   }
 
-  showStatus('✅ Найдено результатов: ' + allResults.length, 'success');
+  if (isFinal) {
+    showStatus('✅ Найдено результатов: ' + allResults.length, 'success');
+  } else {
+    showStatus('⏳ Поиск продолжается… Найдено: ' + allResults.length, 'loading');
+  }
   badge.textContent = allResults.length;
   section.classList.add('show');
 
@@ -681,40 +701,64 @@ function renderResults() {
     const siteInfo = SITES[r.source] || { name: r.source, cls: '', emoji: '📄' };
     const card = document.createElement('div');
     card.className = 'result-card';
-    card.style.animationDelay = (idx * 0.04) + 's';
+    card.style.animationDelay = Math.min(idx * 0.03, 0.4) + 's';
 
-    // Format buttons
-    let fmtHtml = '';
+    const mainDiv = document.createElement('div');
+    mainDiv.className = 'result-main';
+    const badgeHtml = r.formatBadge
+      ? `<span class="result-source" style="background:rgba(255,255,255,0.08);color:#e2e8f0">${escHtml(r.formatBadge)}</span>`
+      : '';
+    mainDiv.innerHTML = `
+      <div class="result-title">${escHtml(r.title)}</div>
+      <div class="result-meta">
+        <span class="result-source ${siteInfo.cls}">${siteInfo.emoji} ${siteInfo.name}</span>${badgeHtml}
+        ${r.author ? escHtml(r.author) : ''}
+      </div>`;
+    card.appendChild(mainDiv);
+
+    const actionsDiv = document.createElement('div');
+    actionsDiv.className = 'result-formats';
+
+    const fileBase = (r.author ? `${r.author} - ${r.title || 'book'}` : (r.title || 'book')).trim();
     if (r.formats && r.formats.length > 0) {
       r.formats.forEach(fmt => {
-        const size = fmt.size ? `<span class="fmt-size">${fmt.size}</span>` : '';
-        const titleSafe = r.title ? r.title.replace(/'/g, "\\'").replace(/"/g, '') : 'book';
-        const authorSafe = r.author ? r.author.replace(/'/g, "\\'").replace(/"/g, '') : '';
-        const fileBase = authorSafe ? `${authorSafe} - ${titleSafe}` : titleSafe;
-        fmtHtml += `<button class="fmt-btn" onclick="downloadBook('${esc(fmt.url)}', '${esc(fmt.label)}', '${esc(fileBase)}')">
-          <span class="fmt-icon">${fmtIcon(fmt.label)}</span>${fmt.label}${size}
-        </button>`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fmt-btn';
+        const iconSpan = document.createElement('span');
+        iconSpan.className = 'fmt-icon';
+        iconSpan.textContent = fmtIcon(fmt.label);
+        btn.appendChild(iconSpan);
+        btn.appendChild(document.createTextNode(fmt.label || 'Скачать'));
+        if (fmt.size) {
+          const sizeSpan = document.createElement('span');
+          sizeSpan.className = 'fmt-size';
+          sizeSpan.textContent = fmt.size;
+          btn.appendChild(sizeSpan);
+        }
+        btn.addEventListener('click', () => downloadBook(fmt.url, fmt.label, fileBase));
+        actionsDiv.appendChild(btn);
       });
     }
     if (r.pageUrl) {
-      fmtHtml += `<button class="btn-open-site" onclick="openPage('${esc(r.pageUrl)}')">🌐 Открыть</button>`;
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'btn-open-site';
+      openBtn.textContent = r.formatBadge ? `🌐 Открыть (${r.formatBadge})` : '🌐 Открыть';
+      openBtn.addEventListener('click', () => openPage(r.pageUrl));
+      actionsDiv.appendChild(openBtn);
     }
 
-    card.innerHTML = `
-      <div class="result-main">
-        <div class="result-title">${escHtml(r.title)}</div>
-        <div class="result-meta">
-          <span class="result-source ${siteInfo.cls}">${siteInfo.emoji} ${siteInfo.name}</span>
-          ${r.author ? escHtml(r.author) : ''}
-        </div>
-      </div>
-      ${fmtHtml ? `<div class="result-formats">${fmtHtml}</div>` : ''}`;
+    if (actionsDiv.childNodes.length > 0) {
+      card.appendChild(actionsDiv);
+    }
 
     container.appendChild(card);
   });
 
-  // Scroll to results
-  setTimeout(() => section.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
+  if (isFinal) {
+    setTimeout(() => section.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
+  }
 }
 
 function fmtIcon(label) {
@@ -729,22 +773,23 @@ function fmtIcon(label) {
 
 function downloadBook(url, label, fileBase) {
   showToast('⏳ Запрос на скачивание…');
-  const ext = (label || '').toLowerCase();
-  let filename = fileBase;
-  if (!filename.toLowerCase().endsWith('.' + ext)) {
-      filename += '.' + ext;
+  const ext = (label || '').toLowerCase().trim();
+  const knownExts = new Set(['fb2', 'epub', 'pdf', 'mobi', 'azw3', 'djvu', 'txt', 'zip']);
+  let filename = fileBase || 'book';
+  if (knownExts.has(ext) && !filename.toLowerCase().endsWith('.' + ext)) {
+    filename += '.' + ext;
   }
-  
+
   if (window.SearchBridge && SearchBridge.downloadFile) {
     window.onDownloadStarted(filename);
     Promise.resolve(SearchBridge.downloadFile(url, label, filename))
       .then(result => {
-        if (result && result.success) window.onDownloadDone(result.fileName || filename);
+        if (result && result.opened) showToast('🌐 Открыта страница книги');
+        else if (result && result.success) window.onDownloadDone(result.fileName || filename);
         else if (!result?.canceled) window.onDownloadError(result?.error || 'Не удалось скачать файл');
       })
       .catch(error => window.onDownloadError(error?.message || String(error)));
   } else {
-    // Fallback
     window.open(url, '_blank');
   }
 }

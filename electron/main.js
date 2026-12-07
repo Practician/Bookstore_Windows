@@ -8,9 +8,72 @@ let backendProcess;
 let mainWindow;
 let forumWindow;
 let pendingSearchQuery = '';
+let pendingTranslatorFile = null;
+let lastTranslatorProxyKey = null;
+let proxyUpdateQueue = Promise.resolve();
 const bookSearch = new BookSearchService();
 let smokeTestStarted = false;
 const smokeTestEnabled = process.env.BOOKSTORE_SMOKE_TEST === '1' || process.argv.includes('--smoke-test');
+
+const DEFAULT_4PDA_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function splitFileNameAndExt(fileName) {
+  const doubleExt = fileName.match(/^(.*?)(\.(?:fb2|epub|pdf|txt)\.zip)$/i);
+  if (doubleExt) return { base: doubleExt[1] || 'book', ext: doubleExt[2] };
+  const ext = path.extname(fileName);
+  const base = ext ? fileName.slice(0, -ext.length) : fileName;
+  return { base: base || 'book', ext };
+}
+
+function resolveUniqueDownloadPath(fileName) {
+  const downloadsDir = app.getPath('downloads');
+  fs.mkdirSync(downloadsDir, { recursive: true });
+  const safeName = safeFileName(fileName);
+  const { base, ext } = splitFileNameAndExt(safeName);
+  let candidate = path.join(downloadsDir, `${base}${ext}`);
+  let counter = 1;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(downloadsDir, `${base} (${counter})${ext}`);
+    counter++;
+  }
+  return candidate;
+}
+
+function resolveBackendJarPath(isDev) {
+  const searchDirs = isDev
+    ? [path.join(__dirname, '../backend/build/libs')]
+    : [process.resourcesPath];
+  const preferredNames = [
+    'bookstore-backend.jar',
+    'bookstore-backend-protected.jar',
+    'bookstore-backend-1.0.1.jar'
+  ];
+  for (const dir of searchDirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const name of preferredNames) {
+      const full = path.join(dir, name);
+      if (fs.existsSync(full)) return full;
+    }
+    const found = fs.readdirSync(dir)
+      .filter(name => /^bookstore-backend.*\.jar$/i.test(name))
+      .sort()
+      .pop();
+    if (found) return path.join(dir, found);
+  }
+  return path.join(searchDirs[0], 'bookstore-backend.jar');
+}
+
+async function waitForBackendReady(timeoutMs = 15000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    try {
+      const res = await fetch('http://127.0.0.1:8080/health');
+      if (res.ok) return true;
+    } catch (_) {}
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return false;
+}
 
 function getSearchSettingsPath() {
   return path.join(app.getPath('userData'), 'book-search-settings.json');
@@ -66,15 +129,20 @@ function suggestedDownloadName(response, requestedName, sourceUrl) {
 // Создаем контекстное меню для копирования/вставки
 app.on('browser-window-created', (event, window) => {
   window.webContents.on('context-menu', (e, params) => {
-    const menu = Menu.buildFromTemplate([
+    const template = [
       { label: 'Копировать', role: 'copy', enabled: params.editFlags.canCopy },
       { label: 'Вставить', role: 'paste', enabled: params.editFlags.canPaste },
       { type: 'separator' },
       { label: 'Вырезать', role: 'cut', enabled: params.editFlags.canCut },
-      { label: 'Выделить все', role: 'selectAll' },
-      { type: 'separator' },
-      { label: 'Исследовать элемент', click: () => window.webContents.inspectElement(params.x, params.y) }
-    ]);
+      { label: 'Выделить все', role: 'selectAll' }
+    ];
+    if (!app.isPackaged) {
+      template.push(
+        { type: 'separator' },
+        { label: 'Исследовать элемент', click: () => window.webContents.inspectElement(params.x, params.y) }
+      );
+    }
+    const menu = Menu.buildFromTemplate(template);
     menu.popup();
   });
 });
@@ -82,9 +150,9 @@ app.on('browser-window-created', (event, window) => {
 // Запуск Kotlin backend на порту 8080
 function startBackend() {
   const isDev = !app.isPackaged;
-  const jarPath = isDev
-    ? path.join(__dirname, '../backend/build/libs/bookstore-backend-1.0.1.jar')
-    : path.join(process.resourcesPath, 'bookstore-backend-1.0.1.jar');
+  const jarPath = resolveBackendJarPath(isDev);
+  const dataDir = app.getPath('userData');
+  fs.mkdirSync(dataDir, { recursive: true });
 
   // Путь к встроенной Java (для релиза используем JRE из папки jre внутри resources)
   const javaPath = isDev
@@ -93,10 +161,11 @@ function startBackend() {
 
   console.log('Starting backend:', jarPath);
   console.log('Java path:', javaPath);
+  console.log('Backend data dir:', dataDir);
 
   if (!fs.existsSync(jarPath)) {
     console.error('Backend JAR not found:', jarPath);
-    dialog.showErrorBox('Ошибка', 'Backend JAR файл не найден. Пожалуйста, соберите backend проект.');
+    dialog.showErrorBox('Ошибка', `Backend JAR файл не найден (${jarPath}). Пожалуйста, соберите backend проект.`);
     return;
   }
 
@@ -110,7 +179,13 @@ function startBackend() {
   }
 
   try {
-    backendProcess = spawn(javaPath, ['-jar', jarPath, '--port=8080']);
+    backendProcess = spawn(
+      javaPath,
+      [`-Dbookstore.data.dir=${dataDir}`, '-jar', jarPath, '--port=8080', `--data-dir=${dataDir}`],
+      {
+        env: { ...process.env, BOOKSTORE_DATA_DIR: dataDir }
+      }
+    );
   } catch (err) {
     console.error('Spawn error:', err);
     dialog.showErrorBox('Ошибка запуска', `Сбой при запуске Java: ${err.message}\nПуть: ${javaPath}`);
@@ -167,6 +242,18 @@ function createWindow() {
     }
   });
 
+  // Не позволяем загружать внешние сайты внутри главного окна
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    }
+  });
+
   mainWindow.loadFile('renderer/parser.html');
 }
 
@@ -217,13 +304,14 @@ async function runRendererSmokeTest() {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   startBackend();
 
-  // Подождать 2 секунды пока backend запустится
-  setTimeout(() => {
-    createWindow();
-  }, 2000);
+  const ready = await waitForBackendReady(12000);
+  if (!ready) {
+    console.warn('Backend did not respond to /health within timeout, opening window anyway');
+  }
+  createWindow();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -241,7 +329,8 @@ app.on('window-all-closed', () => {
 app.on('quit', () => {
   if (backendProcess) {
     console.log('Stopping backend process...');
-    backendProcess.kill();
+    try { backendProcess.kill(); } catch (_) {}
+    backendProcess = null;
   }
 });
 
@@ -324,6 +413,8 @@ ipcMain.handle('get-auth-status', async () => {
 
 ipcMain.handle('logout-4pda', async () => {
   try {
+    const pdaSession = session.fromPartition('persist:4pda');
+    await pdaSession.clearStorageData({ storages: ['cookies'] });
     const response = await fetch('http://127.0.0.1:8080/api/logout-4pda', { method: 'POST' });
     return await response.json();
   } catch (e) {
@@ -332,45 +423,43 @@ ipcMain.handle('logout-4pda', async () => {
 });
 
 ipcMain.handle('save-file', async (event, defaultPath, content) => {
-  const result = await dialog.showSaveDialog(mainWindow, {
-    defaultPath: defaultPath,
-    filters: [
-      { name: 'Текст', extensions: ['txt'] },
-      { name: 'BB-код', extensions: ['bb'] },
-      { name: 'Все файлы', extensions: ['*'] }
-    ]
-  });
-
-  if (!result.canceled && result.filePath) {
-    fs.writeFileSync(result.filePath, content, 'utf-8');
-    return result.filePath;
-  }
-  return null;
-});
-
-ipcMain.handle('save-base64-file', async (event, fileName, base64Data, mimeType) => {
   try {
-    const safeName = safeFileName(fileName);
-    const extension = path.extname(safeName).replace(/^\./, '') || '*';
-    const result = await dialog.showSaveDialog(mainWindow, {
-      defaultPath: path.join(app.getPath('downloads'), safeName),
-      filters: [
-        { name: mimeType || 'Файл книги', extensions: [extension] },
-        { name: 'Все файлы', extensions: ['*'] }
-      ]
-    });
-    if (result.canceled || !result.filePath) return null;
-    await fs.promises.writeFile(result.filePath, Buffer.from(String(base64Data || ''), 'base64'));
-    return result.filePath;
+    const targetPath = resolveUniqueDownloadPath(path.basename(defaultPath || 'file.txt'));
+    await fs.promises.writeFile(targetPath, String(content || ''), 'utf-8');
+    return targetPath;
   } catch (error) {
-    console.error('[save-base64-file]', error);
+    console.error('[save-file]', error);
     throw error;
   }
 });
 
-ipcMain.handle('load-translator', async () => {
-  mainWindow.loadFile('renderer/translator.html');
+ipcMain.handle('save-base64-file', async (event, fileName, base64Data, mimeType) => {
+  try {
+    const targetPath = resolveUniqueDownloadPath(fileName);
+    await fs.promises.writeFile(targetPath, Buffer.from(String(base64Data || ''), 'base64'));
+    return {
+      success: true,
+      fileName: path.basename(targetPath),
+      filePath: targetPath
+    };
+  } catch (error) {
+    console.error('[save-base64-file]', error);
+    return { success: false, error: error.message || 'Ошибка сохранения файла' };
+  }
+});
+
+ipcMain.handle('load-translator', async (event, filePayload = null) => {
+  pendingTranslatorFile = filePayload && filePayload.fileBase64
+    ? { fileBase64: String(filePayload.fileBase64), fileName: String(filePayload.fileName || 'book.fb2') }
+    : null;
+  await mainWindow.loadFile('renderer/translator.html');
   return true;
+});
+
+ipcMain.handle('consume-pending-translator-file', async () => {
+  const payload = pendingTranslatorFile;
+  pendingTranslatorFile = null;
+  return payload;
 });
 
 ipcMain.handle('load-parser', async () => {
@@ -446,14 +535,10 @@ ipcMain.handle('download-search-book', async (event, url, fileName) => {
     }
 
     const safeName = suggestedDownloadName(response, fileName, response.url || target.href);
-    const result = await dialog.showSaveDialog(mainWindow, {
-      defaultPath: path.join(app.getPath('downloads'), safeName),
-      filters: [{ name: 'Книга', extensions: [path.extname(safeName).replace(/^\./, '') || '*'] }]
-    });
-    if (result.canceled || !result.filePath) return { success: false, canceled: true };
+    const targetPath = resolveUniqueDownloadPath(safeName);
     const bytes = Buffer.from(await response.arrayBuffer());
-    await fs.promises.writeFile(result.filePath, bytes);
-    return { success: true, fileName: path.basename(result.filePath), filePath: result.filePath };
+    await fs.promises.writeFile(targetPath, bytes);
+    return { success: true, fileName: path.basename(targetPath), filePath: targetPath };
   } catch (error) {
     console.error('[download-search-book]', error);
     return { success: false, error: error.message || 'Ошибка скачивания' };
@@ -467,14 +552,24 @@ ipcMain.handle('translator-http-request', async (event, request) => {
 
     const translatorSession = session.fromPartition('persist:translator');
     const proxy = request.proxy || {};
-    if (proxy.type && proxy.host && Number(proxy.port)) {
-      const scheme = proxy.type === 'socks5' ? 'socks5' : 'http';
-      await translatorSession.setProxy({
-        proxyRules: `${scheme}://${proxy.host}:${Number(proxy.port)}`,
-        proxyBypassRules: '<-loopback>'
+    const proxyKey = (proxy.type && proxy.host && Number(proxy.port))
+      ? `${proxy.type === 'socks5' ? 'socks5' : 'http'}://${proxy.host}:${Number(proxy.port)}`
+      : 'direct';
+
+    if (proxyKey !== lastTranslatorProxyKey) {
+      proxyUpdateQueue = proxyUpdateQueue.then(async () => {
+        if (proxyKey === lastTranslatorProxyKey) return;
+        if (proxyKey === 'direct') {
+          await translatorSession.setProxy({ mode: 'direct' });
+        } else {
+          await translatorSession.setProxy({
+            proxyRules: proxyKey,
+            proxyBypassRules: '<-loopback>'
+          });
+        }
+        lastTranslatorProxyKey = proxyKey;
       });
-    } else {
-      await translatorSession.setProxy({ mode: 'direct' });
+      await proxyUpdateQueue;
     }
 
     const options = {
@@ -657,7 +752,7 @@ ipcMain.handle('open-forum-window', async (event, bookData) => {
   // Set User-Agent to avoid being blocked by 4PDA or Cloudflare
   forumWindow.webContents.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
 
-  // Загружаем cookies из backend перед открытием форума
+  // Загружаем cookies из backend перед открытием форума (сессия persist:4pda уже хранит cookies логина)
   try {
     const response = await fetch('http://127.0.0.1:8080/api/auth-status');
     const authStatus = await response.json();
@@ -668,23 +763,6 @@ ipcMain.handle('open-forum-window', async (event, bookData) => {
         forumWindow.close();
       }
       return false;
-    }
-
-    // Копируем cookies из главного окна в окно форума
-    const mainCookies = await mainWindow.webContents.session.cookies.get({ url: 'https://4pda.to' });
-    console.log('Copying', mainCookies.length, 'cookies to forum window');
-
-    for (const cookie of mainCookies) {
-      await forumWindow.webContents.session.cookies.set({
-        url: 'https://4pda.to',
-        name: cookie.name,
-        value: cookie.value,
-        domain: cookie.domain,
-        path: cookie.path,
-        secure: cookie.secure,
-        httpOnly: cookie.httpOnly,
-        expirationDate: cookie.expirationDate
-      });
     }
   } catch (e) {
     console.error('Error checking auth status:', e);
@@ -734,6 +812,7 @@ ipcMain.handle('publish-to-forum', async (event, bookData) => {
     title: 'Публикация на 4PDA'
   });
 
+  publishWindow.webContents.setUserAgent(DEFAULT_4PDA_UA);
   console.log('🔄 Loading form for publish-to-forum in persist:4pda partition...');
 
   await fillPublishForm(publishWindow, bookData);
@@ -918,8 +997,10 @@ ipcMain.handle('download-file', async (event, url, fileName) => {
       let retryCount = 0;
       const MAX_RETRIES = 3;
       let resolved = false;
+      let timeoutId = null;
 
       const cleanup = () => {
+        if (timeoutId) { clearTimeout(timeoutId); timeoutId = null; }
         if (!win.isDestroyed()) win.close();
         pdaSession.removeListener('will-download', downloadHandler);
       };
@@ -935,12 +1016,15 @@ ipcMain.handle('download-file', async (event, url, fileName) => {
       const win = new BrowserWindow({
         show: false,
         webPreferences: {
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
           partition: 'persist:4pda'
         }
       });
 
       // Устанавливаем User-Agent как у обычного браузера
-      win.webContents.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
+      win.webContents.setUserAgent(DEFAULT_4PDA_UA);
 
       // Перехватываем начало скачивания
       const downloadHandler = (e, item, webContents) => {
@@ -948,9 +1032,10 @@ ipcMain.handle('download-file', async (event, url, fileName) => {
         if (webContents.id !== win.webContents.id) return;
         
         downloadTriggered = true;
-        console.log('Download triggered for:', item.getFilename());
+        const safeItemName = safeFileName(item.getFilename(), 'attachment.bin');
+        console.log('Download triggered for:', safeItemName);
         
-        const tempPath = path.join(os.tmpdir(), '4pda_dl_' + Date.now() + '_' + item.getFilename());
+        const tempPath = path.join(os.tmpdir(), '4pda_dl_' + Date.now() + '_' + safeItemName);
         item.setSavePath(tempPath);
 
         item.once('done', (e, state) => {
@@ -1118,7 +1203,7 @@ ipcMain.handle('download-file', async (event, url, fileName) => {
       });
 
       // Таймаут безопасности
-      setTimeout(() => {
+      timeoutId = setTimeout(() => {
         if (!downloadTriggered && !resolved) {
           safeReject(new Error('Таймаут скачивания файла (90 сек)'));
         }
@@ -1157,25 +1242,7 @@ ipcMain.handle('open-forum-url', async (event, url) => {
       title: '4PDA Forum'
     });
 
-    // Копируем cookies из главного окна
-    try {
-      const mainCookies = await mainWindow.webContents.session.cookies.get({ url: 'https://4pda.to' });
-      for (const cookie of mainCookies) {
-        await forumWindow.webContents.session.cookies.set({
-          url: 'https://4pda.to',
-          name: cookie.name,
-          value: cookie.value,
-          domain: cookie.domain,
-          path: cookie.path,
-          secure: cookie.secure,
-          httpOnly: cookie.httpOnly,
-          expirationDate: cookie.expirationDate
-        });
-      }
-    } catch (e) {
-      console.error('Error copying cookies:', e);
-    }
-
+    forumWindow.webContents.setUserAgent(DEFAULT_4PDA_UA);
     forumWindow.loadURL(url);
 
     forumWindow.on('closed', () => {

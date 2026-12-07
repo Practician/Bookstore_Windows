@@ -100,8 +100,8 @@ function parserScript(siteId) {
         seen.add(pageUrl);
         const parent = link.parentElement;
         const author = clean(parent?.querySelector('a[href*="/search?q="]')?.textContent);
-        const format = (clean(parent?.textContent).match(/\\b(pdf|epub|fb2|mobi|djvu|azw3|txt)\\b/i)?.[1] || 'Открыть').toUpperCase();
-        results.push({ title, author, pageUrl, formats: [{ label: format, url: pageUrl }] });
+        const format = (clean(parent?.textContent).match(/\\b(pdf|epub|fb2|mobi|djvu|azw3|txt)\\b/i)?.[1] || '').toUpperCase();
+        results.push({ title, author, pageUrl, formatBadge: format, formats: [] });
         if (results.length >= 30) break;
       }
       return results;
@@ -126,7 +126,6 @@ function parserScript(siteId) {
         const downloadUrl = absolute(card.getAttribute('download'));
         const formats = [];
         if (downloadUrl) formats.push({ label: 'Скачать', url: downloadUrl });
-        formats.push({ label: 'Страница', url: pageUrl });
         results.push({ title, author, pageUrl, formats });
         if (results.length >= 30) break;
       }
@@ -144,7 +143,7 @@ function parserScript(siteId) {
       if (!pageUrl || !title || seen.has(pageUrl)) continue;
       seen.add(pageUrl);
       const author = clean(card.querySelector('p.text-muted.small, .text-muted')?.textContent);
-      results.push({ title, author, pageUrl, formats: [{ label: 'Открыть', url: pageUrl }] });
+      results.push({ title, author, pageUrl, formats: [] });
       if (results.length >= 30) break;
     }
     return results;
@@ -177,13 +176,16 @@ function parseLibrainHtml(html, baseUrl) {
     const author = decodeEntities(match[3]).replace(/^\s*[-–—]\s*/, '');
     if (!pageUrl || !title || seen.has(pageUrl)) continue;
     seen.add(pageUrl);
-    results.push({ title, author, pageUrl, formats: [{ label: 'Открыть', url: pageUrl }] });
+    results.push({ title, author, pageUrl, formats: [] });
     if (results.length >= 30) break;
   }
   return results;
 }
 
 function parseZlibHtml(html, baseUrl) {
+  if (/On your request nothing has been found|По вашему запросу ничего не найдено/i.test(decodeEntities(html))) {
+    return [];
+  }
   const results = [];
   const seen = new Set();
   const cardPattern = /<z-bookcard\b([^>]*)>([\s\S]*?)<\/z-bookcard>/gi;
@@ -200,18 +202,17 @@ function parseZlibHtml(html, baseUrl) {
     const formats = [];
     const downloadUrl = absoluteUrl(download, baseUrl);
     if (downloadUrl) formats.push({ label: 'Скачать', url: downloadUrl });
-    formats.push({ label: 'Страница', url: pageUrl });
     results.push({ title, author, pageUrl, formats });
     if (results.length >= 30) break;
   }
   return results;
 }
 
-async function fetchHtmlDirect(url, timeoutMs) {
+async function fetchHtmlDirect(url, timeoutMs, fetchFn = fetch) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
+    const response = await fetchFn(url, {
       redirect: 'follow',
       signal: controller.signal,
       headers: {
@@ -278,7 +279,8 @@ class BookSearchService {
   }
 
   async searchDirectUrl(siteId, url, timeoutMs) {
-    const { html, finalUrl } = await fetchHtmlDirect(url, timeoutMs);
+    const sessionFetch = (u, opts) => this.getSession().fetch(u, opts);
+    const { html, finalUrl } = await fetchHtmlDirect(url, timeoutMs, sessionFetch);
     if (siteId === 'librain') {
       const results = parseLibrainHtml(html, finalUrl);
       const definitive = /Результаты поиска|search-results-list|По вашему запросу ничего не найдено/i.test(html);
@@ -286,8 +288,8 @@ class BookSearchService {
     }
 
     if (siteId === 'zlib') {
-      const results = parseZlibHtml(html, finalUrl);
       const definitive = /On your request nothing has been found|По вашему запросу ничего не найдено/i.test(decodeEntities(html));
+      const results = definitive ? [] : parseZlibHtml(html, finalUrl);
       return { results, definitive };
     }
 

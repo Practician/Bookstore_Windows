@@ -19,10 +19,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
 private val logger = KotlinLogging.logger {}
@@ -30,6 +33,11 @@ private val logger = KotlinLogging.logger {}
 // Глобальные экземпляры для работы с 4PDA
 private val authManager = AuthManager()
 private val fourPDAClient = FourPDAClient(authManager)
+private val translateHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(30, TimeUnit.SECONDS)
+    .build()
+private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
 @Serializable
 data class ParseBookRequest(val filePath: String)
@@ -115,43 +123,50 @@ data class SaveCookiesResponse(
 suspend fun translateText(text: String, engine: String, apiKey: String?): String {
     return when (engine) {
         "google_translate" -> {
-            // Простой перевод через Google Translate (без API)
-            // Используем публичный endpoint
             try {
-                val client = OkHttpClient()
                 val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ru&dt=t&q=${java.net.URLEncoder.encode(text, "UTF-8")}"
-
-                val request = okhttp3.Request.Builder()
+                val request = Request.Builder()
                     .url(url)
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                     .build()
 
-                val response = client.newCall(request).execute()
-                val body = response.body?.string() ?: ""
-
-                // Парсим JSON ответ (простой парсинг)
-                val regex = Regex("\"([^\"]+)\"")
-                val matches = regex.findAll(body).toList()
-                if (matches.isNotEmpty()) {
-                    matches[0].groupValues[1]
-                } else {
-                    text
+                val body = translateHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return text
+                    response.body?.string() ?: ""
                 }
+
+                val root = lenientJson.parseToJsonElement(body).jsonArray
+                val sentences = root.firstOrNull()?.jsonArray ?: return text
+                val translated = buildString {
+                    for (item in sentences) {
+                        val seg = item.jsonArray.firstOrNull()?.jsonPrimitive?.content
+                        if (seg != null) append(seg)
+                    }
+                }
+                translated.ifEmpty { text }
             } catch (e: Exception) {
                 logger.error(e) { "Translation error" }
                 text
             }
         }
-        else -> {
-            // Для других движков возвращаем оригинал
-            text
-        }
+        else -> text
     }
 }
 
-fun main() {
-    logger.info { "Starting Bookstore Backend Server..." }
+fun main(args: Array<String>) {
+    val port = args.firstOrNull { it.startsWith("--port=") }
+        ?.substringAfter("--port=")
+        ?.toIntOrNull()
+        ?: 8080
 
-    embeddedServer(Netty, port = 8080, host = "127.0.0.1") {
+    args.firstOrNull { it.startsWith("--data-dir=") }
+        ?.substringAfter("--data-dir=")
+        ?.takeIf { it.isNotBlank() }
+        ?.let { System.setProperty("bookstore.data.dir", it) }
+
+    logger.info { "Starting Bookstore Backend Server on 127.0.0.1:$port..." }
+
+    embeddedServer(Netty, port = port, host = "127.0.0.1") {
         install(ContentNegotiation) {
             json(Json {
                 prettyPrint = true
@@ -161,8 +176,14 @@ fun main() {
         }
 
         install(CORS) {
-            anyHost()
+            allowOrigins { origin ->
+                origin == "null" ||
+                    origin.startsWith("http://127.0.0.1") ||
+                    origin.startsWith("http://localhost") ||
+                    origin.startsWith("file://")
+            }
             allowHeader(HttpHeaders.ContentType)
+            allowNonSimpleContentTypes = true
             allowMethod(HttpMethod.Options)
             allowMethod(HttpMethod.Post)
             allowMethod(HttpMethod.Get)
@@ -395,14 +416,13 @@ fun main() {
 
                     val request = call.receive<SaveCookiesRequest>()
                     logger.info { "Saving cookies from WebView login" }
-                    logger.info { "Received cookies string: ${request.cookies}" }
 
                     // Сохраняем cookies в AuthManager
                     authManager.setCookiesFromString(request.cookies)
 
-                    // Проверяем что сохранилось
+                    // Проверяем что сохранилось (логируем только имена)
                     val savedCookies = authManager.getCookies("4pda.to")
-                    logger.info { "Saved cookies: ${savedCookies.map { "${it.name}=${it.value.take(10)}..." }}" }
+                    logger.info { "Saved cookies: ${savedCookies.map { it.name }}" }
 
                     call.respond(SaveCookiesResponse(success = true, message = "Cookies saved"))
 
@@ -434,27 +454,6 @@ fun main() {
 
                 } catch (e: Exception) {
                     logger.error(e) { "Error uploading file" }
-                    call.respond(HttpStatusCode.InternalServerError,
-                        mapOf("success" to false, "error" to e.message))
-                }
-            }
-
-            post("/api/download-file") {
-                try {
-                    @Serializable
-                    data class DownloadFileRequest(val url: String)
-
-                    val request = call.receive<DownloadFileRequest>()
-                    logger.info { "Downloading file from: ${request.url}" }
-
-                    val result = withContext(Dispatchers.IO) {
-                        fourPDAClient.downloadFile(request.url)
-                    }
-
-                    call.respond(result)
-
-                } catch (e: Exception) {
-                    logger.error(e) { "Error downloading file" }
                     call.respond(HttpStatusCode.InternalServerError,
                         mapOf("success" to false, "error" to e.message))
                 }
@@ -545,15 +544,16 @@ private fun parseZip(file: File): BookMetadataResponse {
             logger.info { "Found FB2 file in ZIP: ${fb2Entry.name}" }
             // Извлечь во временный файл
             val tempFile = File.createTempFile("bookstore_", ".fb2")
-            tempFile.deleteOnExit()
-
-            zip.getInputStream(fb2Entry).use { input ->
-                tempFile.outputStream().use { output ->
-                    input.copyTo(output)
+            try {
+                zip.getInputStream(fb2Entry).use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
                 }
+                return parseFb2(tempFile)
+            } finally {
+                tempFile.delete()
             }
-
-            return parseFb2(tempFile)
         } else {
             throw Exception("FB2 файл не найден в архиве")
         }

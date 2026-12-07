@@ -9,7 +9,10 @@ import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
+import java.io.File
 import java.io.IOException
+import java.nio.charset.Charset
+import java.util.concurrent.TimeUnit
 
 private val logger = KotlinLogging.logger {}
 
@@ -21,27 +24,34 @@ class FourPDAClient(private val authManager: AuthManager) {
     private val client = OkHttpClient.Builder()
         .cookieJar(authManager.cookieJar)
         .followRedirects(true)
-        .addInterceptor { chain ->
-            val request = chain.request()
-            val response = chain.proceed(request)
-
-            // Проверяем, нужно ли распаковать gzip
-            val contentEncoding = response.header("Content-Encoding")
-            if (contentEncoding != null && contentEncoding.equals("gzip", ignoreCase = true)) {
-                val gzipSource = okio.GzipSource(response.body!!.source())
-                val decompressedBody = okio.Buffer().apply { writeAll(gzipSource) }
-                val contentType = response.body!!.contentType()
-                val newBody = ResponseBody.create(contentType, decompressedBody.size, decompressedBody)
-
-                response.newBuilder()
-                    .removeHeader("Content-Encoding")
-                    .body(newBody)
-                    .build()
-            } else {
-                response
-            }
-        }
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
         .build()
+
+    private fun resolveDataDir(): File {
+        val configured = System.getProperty("bookstore.data.dir")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("BOOKSTORE_DATA_DIR")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("APPDATA")?.takeIf { it.isNotBlank() }?.let { File(it, "Bookstore").absolutePath }
+            ?: File(System.getProperty("user.home", System.getProperty("java.io.tmpdir")), ".bookstore").absolutePath
+        val dir = File(configured)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun readResponseHtml(response: Response, defaultCharset: Charset = Charset.forName("windows-1251")): String {
+        val bytes = response.body?.bytes() ?: return ""
+        val headerCharset = response.body?.contentType()?.charset()
+        if (headerCharset != null) {
+            return String(bytes, headerCharset)
+        }
+        val head = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)
+        val metaMatch = Regex("""charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", RegexOption.IGNORE_CASE).find(head)
+        val detected = metaMatch?.groupValues?.get(1)?.let { name ->
+            try { Charset.forName(name) } catch (_: Exception) { null }
+        }
+        return String(bytes, detected ?: defaultCharset)
+    }
 
     companion object {
         private const val BASE_URL = "https://4pda.to"
@@ -68,8 +78,9 @@ class FourPDAClient(private val authManager: AuthManager) {
                 .url("$FORUM_URL/index.php?act=auth")
                 .build()
 
-            val loginPageResponse = client.newCall(loginPageRequest).execute()
-            val loginPageHtml = loginPageResponse.body?.string() ?: ""
+            val loginPageHtml = client.newCall(loginPageRequest).execute().use { response ->
+                readResponseHtml(response)
+            }
             
             logger.debug { "Login page loaded, extracting auth_key" }
 
@@ -79,7 +90,7 @@ class FourPDAClient(private val authManager: AuthManager) {
                 return LoginResult(false, "Не удалось получить auth_key")
             }
             
-            logger.debug { "Auth key extracted: $authKey" }
+            logger.debug { "Auth key extracted" }
 
             // Отправляем форму логина (используем имена полей как в Android версии)
             val formBody = FormBody.Builder()
@@ -95,14 +106,14 @@ class FourPDAClient(private val authManager: AuthManager) {
                 .addHeader("Referer", "$FORUM_URL/index.php?act=auth")
                 .build()
 
-            val loginResponse = client.newCall(loginRequest).execute()
-            val responseBody = loginResponse.body?.string() ?: ""
-            
-            logger.debug { "Login response status: ${loginResponse.code}" }
+            client.newCall(loginRequest).execute().use { loginResponse ->
+                loginResponse.body?.close()
+                logger.debug { "Login response status: ${loginResponse.code}" }
+            }
 
-            // Проверяем cookies после авторизации
+            // Проверяем cookies после авторизации (без логирования секретных значений)
             val cookies = authManager.getCookies("4pda.to")
-            logger.debug { "Cookies after login: ${cookies.map { "${it.name}=${it.value}" }}" }
+            logger.debug { "Cookies after login: ${cookies.map { it.name }}" }
 
             // Проверяем успешность авторизации
             val success = authManager.isLoggedIn("4pda.to")
@@ -129,7 +140,7 @@ class FourPDAClient(private val authManager: AuthManager) {
         val titleRaw: String
     )
 
-    private val CACHE_FILE = java.io.File("kh-index.json")
+    private val CACHE_FILE: File by lazy { File(resolveDataDir(), "kh-index.json") }
     private val CACHE_TTL_MS = 24 * 60 * 60 * 1000L
 
     private fun norm(s: String): String {
@@ -270,8 +281,9 @@ class FourPDAClient(private val authManager: AuthManager) {
             .build()
             
         return try {
-            val response = client.newCall(request).execute()
-            response.body?.string()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) null else readResponseHtml(response)
+            }
         } catch (e: Exception) {
             logger.error(e) { "Failed to fetch $url" }
             null
@@ -478,13 +490,14 @@ class FourPDAClient(private val authManager: AuthManager) {
                 .url(FORUM_URL)
                 .build()
 
-            val response = client.newCall(request).execute()
-            val html = response.body?.string() ?: ""
+            val html = client.newCall(request).execute().use { response ->
+                readResponseHtml(response)
+            }
 
             val doc = Jsoup.parse(html)
-            val username = doc.select(".username, .member-name").first()?.text()
+            val username = doc.selectFirst("#userlinks a[href*='showuser='], .username, .member-name")?.text()?.trim()
 
-            return if (username != null) {
+            return if (!username.isNullOrBlank()) {
                 UserInfo(username, true)
             } else {
                 null
@@ -552,11 +565,9 @@ class FourPDAClient(private val authManager: AuthManager) {
             logger.info { "Normalized URL: $normalizedUrl" }
             val request = Request.Builder()
                 .url(normalizedUrl)
-                .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                 .addHeader("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
                 .addHeader("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
-                .addHeader("Accept-Encoding", "gzip, deflate, br")
-                .addHeader("Connection", "keep-alive")
                 .addHeader("Upgrade-Insecure-Requests", "1")
                 .addHeader("Sec-Fetch-Dest", "document")
                 .addHeader("Sec-Fetch-Mode", "navigate")
@@ -565,30 +576,20 @@ class FourPDAClient(private val authManager: AuthManager) {
                 .addHeader("Cache-Control", "max-age=0")
                 .build()
 
-            val response = client.newCall(request).execute()
-            logger.info { "HTTP Response: ${response.code} ${response.message}" }
-            logger.info { "Response headers: ${response.headers}" }
-
-            if (!response.isSuccessful) {
-                logger.error { "HTTP request failed with code ${response.code}" }
-                return PostParseResult(
-                    success = false,
-                    error = "Не удалось загрузить страницу поста (HTTP ${response.code}). Возможно, пост удален или недоступен."
-                )
+            val html = client.newCall(request).execute().use { response ->
+                logger.info { "HTTP Response: ${response.code} ${response.message}" }
+                if (!response.isSuccessful) {
+                    logger.error { "HTTP request failed with code ${response.code}" }
+                    return PostParseResult(
+                        success = false,
+                        error = "Не удалось загрузить страницу поста (HTTP ${response.code}). Возможно, пост удален или недоступен."
+                    )
+                }
+                readResponseHtml(response)
             }
-
-            val html = response.body?.string() ?: ""
             logger.info { "HTML length: ${html.length} chars" }
-            logger.info { "HTML preview (first 200 chars): ${html.take(200)}" }
 
-            val doc = Jsoup.parse(html)
-            // Сохраняем HTML для отладки
-            try {
-                java.io.File("debug_post.html").writeText(html)
-                logger.info { "HTML saved to debug_post.html" }
-            } catch (e: Exception) {
-                logger.warn { "Could not save HTML: ${e.message}" }
-            }
+            val doc = Jsoup.parse(html, BASE_URL)
 
             // Извлекаем название темы
             val topicTitle = doc.select("h1.topic-title, .maintitle").first()?.text() ?: ""
@@ -642,9 +643,9 @@ class FourPDAClient(private val authManager: AuthManager) {
                 logger.info { "Post element HTML preview: ${postElement.html().take(200)}" }
             }
 
-            val authorElement = postElement?.select("span.normalname a")?.first()
-                ?: doc.select("span.normalname a").first()
-            val authorName = authorElement?.text() ?: ""
+            val authorElement = postElement?.selectFirst("span.normalname a, .post-author a[href*='showuser='], a[href*='showuser=']")
+                ?: doc.selectFirst("span.normalname a, .post-author a[href*='showuser=']")
+            val authorName = authorElement?.text()?.trim() ?: ""
             val authorId = authorElement?.attr("href")?.let { href ->
                 Regex("showuser=(\\d+)").find(href)?.groupValues?.get(1)
             } ?: ""
@@ -653,15 +654,18 @@ class FourPDAClient(private val authManager: AuthManager) {
 
             // Ищем ссылки на файлы (4PDA, Google Drive, Яндекс.Диск и т.д.)
             val fileLinks = mutableListOf<FileLink>()
+            val seenUrls = mutableSetOf<String>()
 
-            // Определяем область поиска - если нашли конкретный пост, используем его, иначе весь документ
-            val searchScope = if (postElement != null) {
+            // Определяем область поиска и исключаем подпись пользователя
+            val rawScope = if (postElement != null) {
                 logger.info { "Using specific post element as search scope" }
                 postElement
             } else {
                 logger.warn { "Post element not found, using entire document as search scope" }
                 doc.body() ?: doc
             }
+            val searchScope = rawScope.clone()
+            searchScope.select("div.signature, div.postcolor-sig, td.post-signature, .signature").remove()
 
             // Извлекаем количество скачиваний - ищем только внутри конкретного поста
             var downloads = 0
@@ -759,21 +763,22 @@ class FourPDAClient(private val authManager: AuthManager) {
                         }
                     }
 
-                    logger.info { "Adding file link: $fullUrl (name: $fileName)" }
-
-                    fileLinks.add(FileLink(
-                        url = fullUrl,
-                        fileName = fileName,
-                        type = "4pda"
-                    ))
+                    if (seenUrls.add(fullUrl)) {
+                        logger.info { "Adding file link: $fullUrl (name: $fileName)" }
+                        fileLinks.add(FileLink(
+                            url = fullUrl,
+                            fileName = fileName,
+                            type = "4pda"
+                        ))
+                    }
                 }
             }
 
             // Ссылки на внешние хранилища
             searchScope.select("a[href*='drive.google.com'], a[href*='disk.yandex'], a[href*='dropbox.com']").forEach { link ->
-                val href = link.attr("href")
+                val href = link.attr("href").trim()
                 val fileName = link.text().trim()
-                if (href.isNotEmpty()) {
+                if (href.isNotEmpty() && seenUrls.add(href)) {
                     val type = when {
                         href.contains("drive.google.com") -> "google_drive"
                         href.contains("disk.yandex") -> "yandex_disk"
@@ -828,8 +833,7 @@ class FourPDAClient(private val authManager: AuthManager) {
                 .url(newTopicUrl)
                 .build()
 
-            val pageResponse = client.newCall(pageRequest).execute()
-            val pageHtml = pageResponse.body?.string() ?: ""
+            val pageHtml = client.newCall(pageRequest).execute().use { readResponseHtml(it) }
 
             val authKey = extractAuthKey(pageHtml)
             if (authKey == null) {
@@ -854,11 +858,12 @@ class FourPDAClient(private val authManager: AuthManager) {
                 .post(formBody)
                 .build()
 
-            val postResponse = client.newCall(postRequest).execute()
-            val responseBody = postResponse.body?.string() ?: ""
+            val (isSuccessful, responseBody) = client.newCall(postRequest).execute().use { postResponse ->
+                postResponse.isSuccessful to readResponseHtml(postResponse)
+            }
 
             // Проверяем успешность публикации
-            val success = postResponse.isSuccessful && !responseBody.contains("error", ignoreCase = true)
+            val success = isSuccessful && !responseBody.contains("error", ignoreCase = true)
 
             return if (success) {
                 logger.info { "Successfully created forum post: $title" }
@@ -889,9 +894,9 @@ class FourPDAClient(private val authManager: AuthManager) {
                 return UploadFileResult(false, null, "Необходима авторизация")
             }
 
-            // Проверяем cookies
+            // Проверяем cookies (без секретных значений)
             val cookies = authManager.getCookies("4pda.to")
-            logger.info { "Cookies for upload: ${cookies.map { "${it.name}=${it.value.take(10)}..." }}" }
+            logger.info { "Cookies for upload: ${cookies.map { it.name }}" }
 
             // Декодируем base64
             val fileBytes = java.util.Base64.getDecoder().decode(base64Data)
@@ -928,14 +933,15 @@ class FourPDAClient(private val authManager: AuthManager) {
                 .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36")
                 .build()
 
-            val checkResponse = client.newCall(checkRequest).execute()
-            val checkResponseBody = checkResponse.body?.string() ?: ""
-
-            logger.info { "Check response code: ${checkResponse.code}" }
-            logger.info { "Check response body: $checkResponseBody" }
-
-            if (!checkResponse.isSuccessful) {
-                return UploadFileResult(false, null, "Ошибка проверки файла: ${checkResponse.code}")
+            client.newCall(checkRequest).execute().use { checkResponse ->
+                val checkResponseBody = checkResponse.body?.string() ?: ""
+                logger.info { "Check response code: ${checkResponse.code}" }
+                if (!checkResponse.isSuccessful) {
+                    return UploadFileResult(false, null, "Ошибка проверки файла: ${checkResponse.code}")
+                }
+                if (checkResponseBody.contains("error", ignoreCase = true)) {
+                    logger.warn { "Check response reported error: ${checkResponseBody.take(200)}" }
+                }
             }
 
             // Шаг 2: Загрузка бинарного файла (code=upload)
@@ -958,18 +964,21 @@ class FourPDAClient(private val authManager: AuthManager) {
                 .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36")
                 .build()
 
-            val uploadResponse = client.newCall(uploadRequest).execute()
-            val uploadResponseBody = uploadResponse.body?.string() ?: ""
-
-            logger.info { "Upload response code: ${uploadResponse.code}" }
-            logger.info { "Upload response body: $uploadResponseBody" }
-
-            if (!uploadResponse.isSuccessful) {
-                return UploadFileResult(false, null, "Ошибка загрузки файла: ${uploadResponse.code}")
+            val uploadResponseBody = client.newCall(uploadRequest).execute().use { uploadResponse ->
+                val bodyStr = uploadResponse.body?.string() ?: ""
+                logger.info { "Upload response code: ${uploadResponse.code}" }
+                if (!uploadResponse.isSuccessful) {
+                    return UploadFileResult(false, null, "Ошибка загрузки файла: ${uploadResponse.code}")
+                }
+                bodyStr
             }
 
-            // Извлекаем file ID из ответа (обычно это число)
+            // Извлекаем file ID из ответа (4PDA возвращает числовой ID)
             val fileId = uploadResponseBody.trim()
+            if (fileId.isEmpty() || !fileId.all { it.isDigit() }) {
+                logger.warn { "Unexpected upload response for $fileName: ${fileId.take(200)}" }
+                return UploadFileResult(false, null, "Сервер отклонил загрузку: ${fileId.take(200)}")
+            }
 
             logger.info { "File uploaded successfully: $fileName, fileId: $fileId" }
             return UploadFileResult(true, fileId, "Файл загружен успешно")
@@ -1011,17 +1020,27 @@ class FourPDAClient(private val authManager: AuthManager) {
             .addHeader("Upgrade-Insecure-Requests", "1")
             .build()
 
-        val response = client.newCall(request).execute()
-
-        if (!response.isSuccessful) {
-            logger.error { "Download failed with status: ${response.code}" }
-            return DownloadFileResult(false, null, null, "HTTP ${response.code}")
+        val (statusCode, isSuccessful, contentType, contentDisposition, fileBytes) = client.newCall(request).execute().use { response ->
+            val bytes = response.body?.bytes()
+            DownloadHttpResult(
+                code = response.code,
+                isSuccessful = response.isSuccessful,
+                contentType = response.header("Content-Type") ?: "",
+                contentDisposition = response.header("Content-Disposition"),
+                bytes = bytes
+            )
         }
 
-        val fileBytes = response.body?.bytes() ?: return DownloadFileResult(false, null, null, "Empty response")
+        if (!isSuccessful) {
+            logger.error { "Download failed with status: $statusCode" }
+            return DownloadFileResult(false, null, null, "HTTP $statusCode")
+        }
+
+        if (fileBytes == null) {
+            return DownloadFileResult(false, null, null, "Empty response")
+        }
 
         // Проверяем, не является ли ответ HTML-страницей вместо файла
-        val contentType = response.header("Content-Type") ?: ""
         val isHtml = contentType.contains("text/html", ignoreCase = true)
         val headerStr = if (fileBytes.size > 50) String(fileBytes, 0, 50, Charsets.UTF_8).trim().lowercase() else ""
         val looksLikeHtml = headerStr.startsWith("<!doctype") || headerStr.startsWith("<html")
@@ -1075,14 +1094,22 @@ class FourPDAClient(private val authManager: AuthManager) {
         val fileBase64 = java.util.Base64.getEncoder().encodeToString(fileBytes)
 
         // Извлекаем имя файла из заголовков или URL
-        val fileName = response.header("Content-Disposition")?.let { disposition ->
-            val regex = Regex("filename=\"?([^\"]+)\"?")
-            regex.find(disposition)?.groupValues?.get(1)
+        val fileName = contentDisposition?.let { disposition ->
+            val regex = Regex("filename=\"?([^\";]+)\"?")
+            regex.find(disposition)?.groupValues?.get(1)?.trim()
         } ?: url.substringAfterLast('/').substringBefore('?')
 
         logger.info { "File downloaded successfully: $fileName, size: ${fileBytes.size} bytes" }
         return DownloadFileResult(true, fileBase64, fileName, "Файл скачан успешно")
     }
+
+    private data class DownloadHttpResult(
+        val code: Int,
+        val isSuccessful: Boolean,
+        val contentType: String,
+        val contentDisposition: String?,
+        val bytes: ByteArray?
+    )
 }
 
 @Serializable

@@ -6,38 +6,65 @@ import okhttp3.HttpUrl
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * JVM версия AuthManager для работы с 4PDA
- * Использует OkHttp CookieJar вместо Android CookieManager
+ * JVM версия AuthManager для работы с 4PDA.
+ * Поддерживает сопоставление поддоменов (например, куки 4pda.to для dl.4pda.to).
  */
 class AuthManager {
 
     private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
 
+    private fun normalizeDomain(domain: String): String =
+        domain.trim().lowercase().removePrefix(".")
+
+    private fun domainMatches(host: String, cookieDomain: String): Boolean {
+        val h = host.lowercase()
+        val d = normalizeDomain(cookieDomain)
+        return h == d || h.endsWith(".$d")
+    }
+
     val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-            val host = url.host
-            // Объединяем с существующими cookies вместо перезаписи
-            val existingCookies = cookieStore[host]?.toMutableList() ?: mutableListOf()
-            val cookieMap = existingCookies.associateBy { it.name }.toMutableMap()
-
-            // Добавляем или обновляем cookies
-            cookies.forEach { newCookie ->
-                cookieMap[newCookie.name] = newCookie
+            for (newCookie in cookies) {
+                val key = normalizeDomain(newCookie.domain.ifBlank { url.host })
+                cookieStore.compute(key) { _, existing ->
+                    val map = (existing ?: mutableListOf()).associateBy { it.name }.toMutableMap()
+                    map[newCookie.name] = newCookie
+                    map.values.toMutableList()
+                }
             }
-
-            cookieStore[host] = cookieMap.values.toMutableList()
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
-            val host = url.host
-            val currentTime = System.currentTimeMillis()
-            return cookieStore[host]?.filter { it.expiresAt > currentTime } ?: emptyList()
+            val host = url.host.lowercase()
+            val now = System.currentTimeMillis()
+            val merged = LinkedHashMap<String, Cookie>()
+            for ((storedDomain, list) in cookieStore.entries) {
+                if (domainMatches(host, storedDomain)) {
+                    for (cookie in list) {
+                        if (cookie.expiresAt > now) {
+                            merged[cookie.name] = cookie
+                        }
+                    }
+                }
+            }
+            return merged.values.toList()
         }
     }
 
     fun getCookies(domain: String = "4pda.to"): List<Cookie> {
-        val currentTime = System.currentTimeMillis()
-        return cookieStore[domain]?.filter { it.expiresAt > currentTime } ?: emptyList()
+        val host = normalizeDomain(domain)
+        val now = System.currentTimeMillis()
+        val merged = LinkedHashMap<String, Cookie>()
+        for ((storedDomain, list) in cookieStore.entries) {
+            if (domainMatches(host, storedDomain)) {
+                for (cookie in list) {
+                    if (cookie.expiresAt > now) {
+                        merged[cookie.name] = cookie
+                    }
+                }
+            }
+        }
+        return merged.values.toList()
     }
 
     fun getCookiesString(domain: String = "4pda.to"): String {
@@ -46,7 +73,11 @@ class AuthManager {
 
     fun isLoggedIn(domain: String = "4pda.to"): Boolean {
         val cookies = getCookies(domain)
-        return cookies.any { it.name == "session_id" || it.name == "member_id" }
+        return cookies.any {
+            (it.name == "member_id" && it.value.isNotBlank() && it.value != "0") ||
+                (it.name == "pass_hash" && it.value.isNotBlank()) ||
+                (it.name == "session_id" && it.value.isNotBlank())
+        }
     }
 
     fun clearCookies() {
@@ -54,32 +85,29 @@ class AuthManager {
     }
 
     fun setCookies(domain: String, cookies: List<Cookie>) {
-        cookieStore[domain] = cookies.toMutableList()
+        cookieStore[normalizeDomain(domain)] = cookies.toMutableList()
     }
 
     fun setCookiesFromString(cookieString: String, domain: String = "4pda.to") {
-        val newCookies = cookieString.split("; ").mapNotNull { cookiePair ->
-            val parts = cookiePair.split("=", limit = 2)
-            if (parts.size == 2) {
+        val normalized = normalizeDomain(domain)
+        val newCookies = cookieString.split(";").mapNotNull { cookiePair ->
+            val trimmed = cookiePair.trim()
+            val parts = trimmed.split("=", limit = 2)
+            if (parts.size == 2 && parts[0].isNotBlank()) {
                 Cookie.Builder()
                     .name(parts[0].trim())
                     .value(parts[1].trim())
-                    .domain(domain)
+                    .domain(normalized)
                     .path("/")
-                    .expiresAt(System.currentTimeMillis() + 365L * 24 * 60 * 60 * 1000) // 1 год
+                    .expiresAt(System.currentTimeMillis() + 365L * 24 * 60 * 60 * 1000)
                     .build()
             } else null
         }
 
-        // Объединяем с существующими cookies (не перезаписываем)
-        val existingCookies = cookieStore[domain]?.toMutableList() ?: mutableListOf()
-        val cookieMap = existingCookies.associateBy { it.name }.toMutableMap()
-
-        // Добавляем или обновляем cookies
-        newCookies.forEach { newCookie ->
-            cookieMap[newCookie.name] = newCookie
+        cookieStore.compute(normalized) { _, existing ->
+            val map = (existing ?: mutableListOf()).associateBy { it.name }.toMutableMap()
+            newCookies.forEach { map[it.name] = it }
+            map.values.toMutableList()
         }
-
-        cookieStore[domain] = cookieMap.values.toMutableList()
     }
 }

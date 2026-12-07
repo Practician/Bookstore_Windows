@@ -135,7 +135,11 @@ object WebDomAutomation {
                             try {
                                 var body = edIfr.contentDocument ? edIfr.contentDocument.body : null;
                                 if (body) {
-                                    body.innerHTML = annotText.replace(/\n/g, '<br>');
+                                    body.innerHTML = annotText
+                                        .replace(/&/g, '&amp;')
+                                        .replace(/</g, '&lt;')
+                                        .replace(/>/g, '&gt;')
+                                        .replace(/\n/g, '<br>');
                                     log.push('OK:annot_iframe');
                                 }
                             } catch(e) {
@@ -235,7 +239,11 @@ object WebDomAutomation {
                     try {
                         var body = ifr.contentDocument ? ifr.contentDocument.body : null;
                         if (body) {
-                            body.innerHTML = text.replace(/\n/g, '<br>');
+                            body.innerHTML = text
+                                .replace(/&/g, '&amp;')
+                                .replace(/</g, '&lt;')
+                                .replace(/>/g, '&gt;')
+                                .replace(/\n/g, '<br>');
                             log.push('iframe:' + (ifr.id || 'no-id'));
                         }
                     } catch(e) {
@@ -379,7 +387,10 @@ object WebDomAutomation {
         return this.replace("\\", "\\\\")
             .replace("'", "\\'")
             .replace("\"", "\\\"")
+            .replace("</", "<\\/")
             .replace("\n", "\\n")
             .replace("\r", "")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
     }
 }

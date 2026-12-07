@@ -1,7 +1,7 @@
 {
   "name": "bookstore-windows",
-  "version": "1.0.37",
-  "description": "Bookstore - парсер и публикатор книг для 4PDA",
+  "version": "1.0.38",
+  "description": "Bookstore - парсер, переводчик и поиск книг для 4PDA",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -20,11 +20,12 @@
   "dependencies": {},
   "devDependencies": {
     "electron": "28.3.3",
-    "electron-builder": "^24.0.0"
+    "electron-builder": "^24.13.3"
   },
   "build": {
     "appId": "com.bookparser.windows",
     "productName": "Bookstore",
+    "asar": true,
     "win": {
       "target": [
         "nsis"
@@ -41,8 +42,8 @@
     },
     "extraResources": [
       {
-        "from": "../backend/build/libs/bookstore-backend-1.0.32.jar",
-        "to": "bookstore-backend-1.0.32.jar"
+        "from": "../backend/build/libs/bookstore-backend.jar",
+        "to": "bookstore-backend.jar"
       },
       {
         "from": "../jre",

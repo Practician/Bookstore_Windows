@@ -29,7 +29,9 @@ const androidBridge = {
   selectFiles: () => ipcRenderer.invoke('select-files'),
   log: message => console.log('[Bookstore]', message),
   showToast: message => console.log('[Bookstore]', message),
-  openTranslator: () => ipcRenderer.invoke('load-translator'),
+  openTranslator: (fileBase64, fileName) =>
+    ipcRenderer.invoke('load-translator', fileBase64 ? { fileBase64, fileName } : null),
+  consumePendingTranslatorFile: () => ipcRenderer.invoke('consume-pending-translator-file'),
   openSearchTab: initialQuery => ipcRenderer.invoke('load-search', initialQuery || ''),
   openParser: () => ipcRenderer.invoke('load-parser'),
   goBack: () => ipcRenderer.invoke('load-parser'),
@@ -42,13 +44,7 @@ const androidBridge = {
     catch (_) { return { isLoggedIn: false, username: '' }; }
   },
 
-  logoutFromForum: async () => {
-    try {
-      return await requestJson('http://127.0.0.1:8080/api/logout-4pda', { method: 'POST' });
-    } catch (error) {
-      return { success: false, message: error.message };
-    }
-  },
+  logoutFromForum: () => ipcRenderer.invoke('logout-4pda'),
 
   parseForumPost: async url => {
     try {
@@ -118,7 +114,9 @@ const electronApi = {
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   saveFile: (defaultPath, content) => ipcRenderer.invoke('save-file', defaultPath, content),
   saveBase64File: (fileName, content, mimeType) => ipcRenderer.invoke('save-base64-file', fileName, content, mimeType),
-  loadTranslator: () => ipcRenderer.invoke('load-translator'),
+  loadTranslator: (fileBase64, fileName) =>
+    ipcRenderer.invoke('load-translator', fileBase64 ? { fileBase64, fileName } : null),
+  consumePendingTranslatorFile: () => ipcRenderer.invoke('consume-pending-translator-file'),
   loadSearch: initialQuery => ipcRenderer.invoke('load-search', initialQuery || ''),
   loadParser: () => ipcRenderer.invoke('load-parser'),
   openLoginWindow: () => ipcRenderer.invoke('open-login-window'),
@@ -135,10 +133,22 @@ const electronApi = {
   logout4pda: () => ipcRenderer.invoke('logout-4pda'),
   downloadFile: (url, fileName) => ipcRenderer.invoke('download-file', url, fileName),
   nativeRequest: (url, method, body, headers, proxy) => nativeHttp(url, method, body, headers, proxy),
-  onLoginSuccess: callback => ipcRenderer.on('login-success', () => callback()),
-  onPublishProgress: callback => ipcRenderer.on('publish-progress', (event, message) => callback(message)),
-  onPublishError: callback => ipcRenderer.on('publish-error', (event, message) => callback(message)),
-  onTopicCreated: callback => ipcRenderer.on('topic-created', (event, url) => callback(url))
+  onLoginSuccess: callback => {
+    ipcRenderer.removeAllListeners('login-success');
+    ipcRenderer.on('login-success', () => callback());
+  },
+  onPublishProgress: callback => {
+    ipcRenderer.removeAllListeners('publish-progress');
+    ipcRenderer.on('publish-progress', (event, message) => callback(message));
+  },
+  onPublishError: callback => {
+    ipcRenderer.removeAllListeners('publish-error');
+    ipcRenderer.on('publish-error', (event, message) => callback(message));
+  },
+  onTopicCreated: callback => {
+    ipcRenderer.removeAllListeners('topic-created');
+    ipcRenderer.on('topic-created', (event, url) => callback(url));
+  }
 };
 
 const searchBridge = {

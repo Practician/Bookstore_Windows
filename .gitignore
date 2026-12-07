@@ -1,33 +1,41 @@
 # Dependencies
 node_modules/
+electron/node_modules/
 backend/.gradle/
 backend/build/
+backend/bin/
 .gradle/
 
 # Build outputs
 dist/
+electron/dist/
 release/
+release-bin/
 release-protected/
 build-temp-exe/
+build-protected-temp/
+temp-build/
 out/
 
 # JRE
 jre/
 
-# Logs
+# Logs & runtime cache
 *.log
 bookstore_backend.log
+debug_post.html
+kh-index.json
 
-# IDEs
+# Backups & temp files
+*.bak
+*.backup
+*.backup2
+*.tmp
+*.temp
+
+# IDEs & OS files
 .idea/
 .vscode/
 *.iml
-
-# OS files
 Thumbs.db
 .DS_Store
-
-# Temporary files
-*.tmp
-*.temp
-node_modules

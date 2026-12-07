@@ -1,43 +1,14 @@
 {
   "name": "bookstore",
-  "version": "1.0.37",
+  "version": "1.0.38",
   "description": "Bookstore Desktop Application",
-  "main": "dist/Bookstore-Portable/resources/app/main.js",
+  "main": "electron/main.js",
   "scripts": {
-    "obfuscate": "node build-obfuscate.js",
-    "pack-asar": "node build-asar.js",
-    "build": "node prepare-jre.js && npm run obfuscate && npm run pack-asar && electron-builder",
-    "build:protected": "node build-protected.js"
-  },
-  "build": {
-    "appId": "com.bookstore.app",
-    "productName": "Bookstore",
-    "electronVersion": "28.0.0",
-    "asar": true,
-    "directories": {
-      "output": "release",
-      "app": "dist/Bookstore-Portable/resources/app"
-    },
-    "files": [
-      "**/*"
-    ],
-    "extraResources": [
-      {
-        "from": "dist/Bookstore-Portable/resources/bookstore-backend-1.0.32.jar",
-        "to": "bookstore-backend-1.0.32.jar"
-      }
-    ],
-    "win": {
-      "target": [
-        "nsis"
-      ]
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
-    }
+    "start": "npm --prefix electron start",
+    "build:backend": "cd backend && gradlew.bat jar",
+    "build:jre": "node prepare-jre.js",
+    "build:exe": "npm run build:backend && npm run build:jre && npm --prefix electron run build:portable",
+    "build:protected": "node build-final-exe.js"
   },
   "devDependencies": {
     "@electron/asar": "^4.2.0",
