@@ -61,7 +61,6 @@ class Parser_FB2 {
             var series: Fb2Series? = null
             var coverHref: String? = null
             val binaryImages = mutableMapOf<String, StringBuilder>()
-            var currentBinaryId: String? = null
 
             InputStreamReader(file.inputStream(), charset).use { reader ->
                 val factory = XmlPullParserFactory.newInstance()
@@ -76,6 +75,7 @@ class Parser_FB2 {
                 var insideAnnotationP = false
                 var insideCoverpage = false
                 var insideBinary = false
+                var currentBinaryId: String? = null
 
                 while (eventType != XmlPullParser.END_DOCUMENT) {
                     when (eventType) {
@@ -127,9 +127,10 @@ class Parser_FB2 {
                                 }
                                 "binary" -> {
                                     insideBinary = true
-                                    currentBinaryId = parser.getAttributeValue(null, "id")
-                                    if (currentBinaryId != null) {
-                                        binaryImages.putIfAbsent(currentBinaryId, StringBuilder())
+                                    val binId = parser.getAttributeValue(null, "id")
+                                    currentBinaryId = binId
+                                    if (binId != null) {
+                                        binaryImages.putIfAbsent(binId, StringBuilder())
                                     }
                                 }
                             }
@@ -160,13 +161,14 @@ class Parser_FB2 {
                             }
                         }
                         XmlPullParser.TEXT -> {
+                            val binId = currentBinaryId
                             if (insideAnnotationP) {
                                 val t = parser.text
                                 if (!t.isNullOrEmpty()) annotationBuilder.append(t)
-                            } else if (insideBinary && currentBinaryId != null) {
+                            } else if (insideBinary && binId != null) {
                                 val t = parser.text
                                 if (!t.isNullOrEmpty()) {
-                                    binaryImages[currentBinaryId]?.append(t)
+                                    binaryImages[binId]?.append(t)
                                 }
                             }
                         }
