@@ -1,6 +1,6 @@
 {
   "name": "bookstore",
-  "version": "1.0.38",
+  "version": "1.0.39",
   "description": "Bookstore Desktop Application",
   "main": "electron/main.js",
   "scripts": {
